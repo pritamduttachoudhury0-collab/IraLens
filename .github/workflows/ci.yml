@@ -43,23 +43,33 @@ jobs:
           set -o pipefail
           python -m pytest -q --cov=iralens --cov-report=term --cov-fail-under=76 2>&1 | tee pytest-output.txt
 
-      # Make failures readable from the checks API (annotations), not only
-      # from the (sometimes unreachable) log archive.
-      - name: Report failures as annotations
-        if: failure()
+      # Make results readable from the checks API (annotations), not only
+      # from the (sometimes unreachable) log archive: failures as errors,
+      # the suite summary and precise coverage as notices.
+      - name: Report pytest results as annotations
+        if: always()
         run: |
           python - <<'EOF'
-          import os, pathlib
+          import json, pathlib, subprocess, sys
           out = pathlib.Path("pytest-output.txt")
           lines = out.read_text(errors="replace").splitlines() if out.exists() else []
           for line in lines:
               s = line.strip()
               if s.startswith(("FAILED ", "ERROR ")):
                   print(f"::error title=pytest::{s}")
-              if s.startswith("TOTAL") or ("passed" in s and "failed" in s):
+          for line in reversed(lines):
+              s = line.strip()
+              if "passed" in s and ("skipped" in s or "failed" in s):
                   print(f"::notice title=pytest::{s}")
-          if not lines:
-              print("::error title=pytest::no pytest output captured")
+                  break
+          try:
+              subprocess.run([sys.executable, "-m", "coverage", "json", "-o", "cov.json"],
+                             check=True, capture_output=True)
+              pct = json.loads(pathlib.Path("cov.json").read_text())["totals"]["percent_covered"]
+              print(f"::notice title=coverage::precise total {pct:.2f}% "
+                    "(floor compares integer-rounded)")
+          except Exception as exc:
+              print(f"::notice title=coverage::unavailable ({exc})")
           EOF
 
       - name: Benchmark harness self-test (offline, includes H-5 partial-run semantics)
