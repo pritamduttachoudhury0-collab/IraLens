@@ -663,8 +663,19 @@ def compute_metrics(*, search: Dict[str, Any], extraction: Dict[str, Any],
     js_urls = [u for u in urls if u["requires_js"]]
 
     engine_rates = {name: data["success_rate"] for name, data in redundancy["engines"].items()}
+    # Redundancy counts GENERAL web indexes only (M1): three specialist APIs
+    # answering their own verticals is not redundancy, and a URL index is not
+    # a keyword index. Every engine's solo rate stays visible in
+    # engine_solo_success — the metric just refuses to count verticals as
+    # independent general capacity.
+    try:
+        from iralens.search.providers import is_general_index
+    except Exception:  # pragma: no cover - harness without the package
+        def is_general_index(_name: str) -> bool:
+            return True
     independent = sorted([name for name, value in engine_rates.items()
-                          if value >= thresholds["redundancy_min_engine_success_rate"]])
+                          if is_general_index(name)
+                          and value >= thresholds["redundancy_min_engine_success_rate"]])
 
     # Which phases produced observations in THIS invocation. Every verdict
     # downstream is scoped to its phase: an un-requested phase must report
@@ -799,8 +810,8 @@ def evaluate(metrics: Dict[str, Any], *, load: Optional[Dict[str, Any]],
         else "needs both dev and heldout observations", phase="search")
 
     independent = metrics["independent_engines_at_threshold"]
-    add("engine_redundancy", f">= {thresholds['redundancy_min_engines']} engines with solo success "
-        f">= {thresholds['redundancy_min_engine_success_rate']}",
+    add("engine_redundancy", f">= {thresholds['redundancy_min_engines']} general indexes "
+        f"with solo success >= {thresholds['redundancy_min_engine_success_rate']}",
         independent,
         None if not phases_ran.get("redundancy")
         else len(independent) >= thresholds["redundancy_min_engines"],

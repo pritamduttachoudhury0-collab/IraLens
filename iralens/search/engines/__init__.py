@@ -42,7 +42,14 @@ def build_backends() -> Dict[str, SearchBackend]:
                 GitHubSearchBackend(), GdeltBackend(),
                 BingNewsBackend(), GoogleNewsBackend(),
                 PublisherFeedsBackend(), SitemapsBackend())
-    return {b.name: b for b in backends}
+    merged: Dict[str, SearchBackend] = {b.name: b for b in backends}
+    # Provider-mesh lanes (M1): free-tier APIs (optional keys), keyless
+    # independent indexes, and the Common Crawl URL index. They join a chain
+    # only when configured or when the query-shape calls for them — zero keys
+    # configured must leave the Tier-A path untouched.
+    from ..providers.adapters import build_mesh_backends
+    merged.update(build_mesh_backends())
+    return merged
 
 
 __all__ = ["SearchBackend", "build_backends", "LEGACY_ALIASES"]

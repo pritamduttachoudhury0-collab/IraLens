@@ -1,0 +1,14 @@
+{
+  "web_results": [
+    {
+      "title": "Solar cell efficiency explained",
+      "url": "https://example.org/solar-efficiency",
+      "snippet": "A review of single-junction efficiency limits."
+    },
+    {
+      "title": "Photovoltaic basics",
+      "url": "https://pv-basics.example.org/",
+      "description": "How a photovoltaic cell converts light."
+    }
+  ]
+}

@@ -88,6 +88,27 @@ iralens configure stealth=true            # engine anti-detection (off by defaul
 iralens configure proxy=http://...        # engine proxy
 ```
 
+### Provider mesh: optional free-tier keys
+
+The search mesh works with **zero keys** — the keyless lanes (DuckDuckGo,
+Bing, Mojeek, SearXNG, Marginalia, Mwmbl, Stract, Common Crawl) are the
+default and the offline gates pass without any credential. Optional free-tier
+keys are *accelerators*, never requirements, and every lane is $0:
+
+```bash
+iralens configure providers               # which lanes are configured + quota state
+iralens configure brave_api_key=...       # ~2,000 searches/month
+iralens configure tavily_api_key=...      # ~1,000 searches/month
+iralens configure google_pse_api_key=...  # reserved: only date+site hard shapes
+iralens configure google_pse_cx=...       # (~100/day, guarded)
+```
+
+Quota spend is visible in `iralens doctor` and in each search response
+(`providers:` diagnostics — see [API reference](api.md)); a lane that hits its
+window quota is skipped honestly rather than failing mid-run. Dead pages can
+be recovered from the Wayback Machine automatically (`wayback_fallback_enabled`,
+on by default) and always say `archive:wayback` with the capture date.
+
 ### Stealth, and answering a challenge
 
 `stealth=true` gives the browser engine one coherent identity for the whole

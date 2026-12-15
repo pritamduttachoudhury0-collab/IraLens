@@ -139,7 +139,8 @@ class BingBackend(SearchBackend):
 
     def search(self, query: str, filters: SearchFilters, limit: int, context: Any,
                *, offset: int = 0) -> List[SearchHit]:
-        timeout = int(context.config.get("search_timeout_seconds", 45)) if context.config else 45
+        cfg = getattr(context, "config", None)
+        timeout = int(cfg.get("search_timeout_seconds", 45)) if cfg else 45
         # `query` is the built query text (transport: direct HTTP first,
         # rendered engine only as fallback — see fetch_serp_html).
         url = ENDPOINT.format(q=urllib.parse.quote_plus(query))

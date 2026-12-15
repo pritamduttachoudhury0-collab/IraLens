@@ -1,0 +1,25 @@
+{
+  "type": "search",
+  "query": {"original": "solar cell efficiency", "altered": false},
+  "web": {
+    "type": "search",
+    "results": [
+      {
+        "title": "Best Research-Cell Efficiency Chart | NREL",
+        "url": "https://www.nrel.gov/pv/cell-efficiency.html",
+        "description": "The National Renewable Energy Laboratory maintains a chart of the highest confirmed conversion efficiencies for research cells.",
+        "page_age": "2025-11-12",
+        "language": "en",
+        "family_friendly": true
+      },
+      {
+        "title": "Solar cell efficiency explained",
+        "url": "https://example.org/solar-efficiency",
+        "description": "A review of single-junction efficiency limits.",
+        "page_age": "2025-06-30T10:11:12",
+        "language": "en",
+        "family_friendly": true
+      }
+    ]
+  }
+}

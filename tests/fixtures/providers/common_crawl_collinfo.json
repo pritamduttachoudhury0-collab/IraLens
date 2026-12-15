@@ -1,0 +1,13 @@
+[
+  {
+    "id": "CC-MAIN-2026-47",
+    "name": "CC-MAIN-2026-47",
+    "timegate": "https://index.commoncrawl.org/CC-MAIN-2026-47/",
+    "cdx-api": "https://index.commoncrawl.org/CC-MAIN-2026-47-index"
+  },
+  {
+    "id": "CC-MAIN-2026-40",
+    "name": "CC-MAIN-2026-40",
+    "cdx-api": "https://index.commoncrawl.org/CC-MAIN-2026-40-index"
+  }
+]

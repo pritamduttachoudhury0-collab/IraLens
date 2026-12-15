@@ -183,8 +183,8 @@ def build_parser() -> argparse.ArgumentParser:
 
     p = sub.add_parser(parents=[json_flag], name="session-reset", help="clear session history/discoveries/browser state")
 
-    p = sub.add_parser(parents=[json_flag], name="configure", help="set a config value (tokens, keys, engine path…)")
-    p.add_argument("pairs", nargs="+", help="key=value")
+    p = sub.add_parser(parents=[json_flag], name="configure", help="set a config value (tokens, keys, engine path…); 'providers' shows the provider-mesh key status")
+    p.add_argument("pairs", nargs="+", help="key=value, or 'providers' to show mesh key status")
 
     p = sub.add_parser(parents=[json_flag], name="navigate", help="browser: navigate to URL")
     p.add_argument("url")
@@ -358,6 +358,8 @@ def run(args: argparse.Namespace) -> tuple:
             hil.reset_session()
             return ({"reset": True}, EXIT_OK)
         if command == "configure":
+            if list(args.pairs) == ["providers"]:
+                return (hil.providers_status(), EXIT_OK)
             for key, value in _parse_params(args.pairs).items():
                 hil.configure(key, value)
             return ({"configured": list(_parse_params(args.pairs))}, EXIT_OK)

@@ -1,0 +1,14 @@
+{
+  "results": [
+    {
+      "title": "Solar cell efficiency explained",
+      "url": "https://example.org/solar-efficiency",
+      "extract": "A review of single-junction efficiency limits."
+    },
+    {
+      "title": "Community solar FAQ",
+      "link": "https://community.example.org/solar-faq",
+      "extract": "Frequently asked questions about community solar."
+    }
+  ]
+}

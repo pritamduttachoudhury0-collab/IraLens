@@ -139,6 +139,20 @@ class Settings:
     #: keyless search still has low answer coverage. Off unless the operator
     #: explicitly enables quality-based paid fallback.
     search_paid_fallback_on_low_coverage: bool = False
+    # --- provider mesh (M1): free-tier lanes are optional accelerators -------
+    # With ZERO keys configured the mesh is inert and the Tier-A keyless path
+    # is exactly what it was. Keys are read from config or IRALENS_<KEY> env;
+    # they are never printed by doctor/config output.
+    search_mesh_enabled: bool = True       # quota-aware routing + site: lanes
+    brave_api_key: str = ""                # Brave Search API free tier (~2k/mo)
+    tavily_api_key: str = ""               # Tavily free tier (~1k/mo)
+    google_pse_api_key: str = ""           # Google Programmable Search (~100/day)
+    google_pse_cx: str = ""                # the PSE engine id (not secret)
+    common_crawl_index: str = ""           # "" = newest from collinfo.json
+    #: Read path (R-4): when a page is gone, ask the Wayback Machine for a
+    #: snapshot before reporting page_unavailable. Snapshots are always
+    #: reported as archive reads, never as the live page.
+    wayback_fallback_enabled: bool = True
     # --- local OCR for scanned PDFs (system tools are optional) ---------------
     # Try local OCR on scans by default when both host tools exist. No cloud OCR;
     # missing tools produce a typed, actionable error. Opt out with the env key.

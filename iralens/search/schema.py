@@ -230,6 +230,10 @@ class SearchResponse:
     # publishers, with the counts behind each score. A heuristic over coverage,
     # not an official "trending" list and not a probability.
     trends: List[Dict[str, Any]] = field(default_factory=list)
+    # Provider-mesh diagnostics (M1): quota spend per lane, e.g.
+    # {"brave": {"used": 12, "remaining": 1988, "window": "month"}}. Empty
+    # when the mesh is inert. Local counters only — nothing phones home.
+    providers: Dict[str, Any] = field(default_factory=dict)
 
     @classmethod
     def from_dict(cls, data: Dict[str, Any]) -> "SearchResponse":
@@ -252,6 +256,7 @@ class SearchResponse:
             news=data.get("news", {}),
             events=data.get("events", {}),
             trends=data.get("trends", []),
+            providers=data.get("providers", {}),
         )
 
     @property

@@ -323,3 +323,22 @@ The keyless adapters are not an independently crawled or licensed search
 index. Self-hosting components does not change upstream terms. If a provider
 blocks requests or its terms are unclear, disable that backend rather than
 rotating endpoints to work around a restriction.
+
+## Provider wall diagnosis (M1, 2026-12-15)
+
+The 2026-12-14 audit found DuckDuckGo and Mojeek circuit-open from shared CI
+addresses. Diagnosis via fixtures (`tests/fixtures/search/ddg_captcha.html`,
+`mojeek_blocked.html`, `tests/test_engine_wall_diagnosis.py`):
+
+- **The walls are the provider's, not ours.** Both engines serve interstitials
+  (DDG anomaly modal / rate-limit pages) to datacenter addresses. IraLens
+  classifies them as typed refusals (`captcha`, `rate_limited`) — never as
+  "no results", never bypassed — and the circuit breaker opens honestly.
+- **What was ours and is now fixed:** the DuckDuckGo and Bing backends crashed
+  on a `None` context (`context.config` dereference) instead of degrading to
+  the default timeout. Fixed; the wall fixtures pin the typed-refusal path.
+- **What the mesh does about it:** redundancy now comes from provider
+  diversity (Marginalia, Mwmbl, Stract, Common Crawl and the optional
+  free-tier lanes), counted over *general indexes only*. A walled lane is
+  one honest circuit-open in the diagnostics — not a reason to work around
+  the provider.

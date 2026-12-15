@@ -1,0 +1,3 @@
+{"url": "https://www.nrel.gov/pv/cell-efficiency.html", "timestamp": "20261112", "status": "200", "mime": "text/html", "length": "18422", "filename": "crawl-data/CC-MAIN-2026-47/segments/abc/warc/xyz.warc.gz", "offset": "1234"}
+{"url": "https://www.nrel.gov/pv/cell-efficiency.html?ref=chart", "timestamp": "20261020", "status": "200", "mime": "text/html", "length": "18101", "filename": "crawl-data/CC-MAIN-2026-40/segments/def/warc/uvw.warc.gz", "offset": "5678"}
+{"url": "https://www.nrel.gov/pv/research.html", "timestamp": "20261112", "status": "200", "mime": "text/html", "length": "9021", "filename": "crawl-data/CC-MAIN-2026-47/segments/abc/warc/xyz.warc.gz", "offset": "9012"}

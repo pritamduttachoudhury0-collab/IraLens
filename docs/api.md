@@ -79,6 +79,28 @@ curl -sS http://localhost:8000/v1/read \
   -d '{"url":"https://example.org/","mode":"auto","max_chars":12000}'
 ```
 
+### Response diagnostics: the provider mesh
+
+`SearchResponse.providers` (new in the mesh milestone) reports quota spend and
+routing decisions for every provider the query touched. `null` for providers
+that were not in play, so an ordinary keyless query answers with
+`providers: {}`:
+
+```json
+"providers": {
+  "brave": {"used": 3, "remaining": 1997, "window": "month"},
+  "duckduckgo": {"used": null, "remaining": null, "window": null}
+}
+```
+
+`used` is spent-in-window quota; `remaining` is `null` for unlimited
+(keyless) lanes. The same snapshot is in `iralens doctor` under `providers`,
+together with which free-tier keys are configured (values are never printed).
+A dead page read may be recovered from the Wayback Machine: the artifact then
+carries `retrieval_method: "archive:wayback"` and the capture timestamp in
+`metadata.archive` — see [Reading pages and
+documents](reading-pages-and-documents.md).
+
 ## Limits and operations
 
 - Request bodies are limited to 1 MiB. Active request workers default to 8
