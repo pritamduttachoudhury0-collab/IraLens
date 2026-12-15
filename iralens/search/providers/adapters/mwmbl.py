@@ -36,6 +36,7 @@ def _flatten(value: Any) -> str:
 
 def parse_mwmbl_results(payload: Any, query: str, limit: int,
                         engine: str = "mwmbl") -> List[SearchHit]:
+    items: Any
     if isinstance(payload, list):
         items = payload
     elif isinstance(payload, dict):
