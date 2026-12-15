@@ -1,0 +1,74 @@
+{
+  "captures": [
+    {
+      "file": "duckduckgo/20261215T052230Z.json",
+      "lane": "duckduckgo",
+      "sha256": "ff1cadfccfacc71728eb6658e1accc5a15f764da44fafddf08a4806a07940632",
+      "ok": false,
+      "captured_at": "2026-12-15T05:22:30.178700+00:00"
+    },
+    {
+      "file": "bing/20261215T052230Z.json",
+      "lane": "bing",
+      "sha256": "fb558779824dc52e0f17f9bf60aad5849702c198d41e576433549eb8b1886af7",
+      "ok": true,
+      "captured_at": "2026-12-15T05:22:30.340033+00:00"
+    },
+    {
+      "file": "mojeek/20261215T052230Z.json",
+      "lane": "mojeek",
+      "sha256": "63718e8ed54378f04ffbed2a7df35635f957571fee8fd7f2034ec0220537040a",
+      "ok": false,
+      "captured_at": "2026-12-15T05:22:30.790028+00:00"
+    },
+    {
+      "file": "marginalia/20261215T052246Z.json",
+      "lane": "marginalia",
+      "sha256": "2ac2140243395114078e1196b0c6aeeb48fd515083a218a5638504f84a3c2ff2",
+      "ok": false,
+      "captured_at": "2026-12-15T05:22:46.114999+00:00"
+    },
+    {
+      "file": "mwmbl/20261215T052248Z.json",
+      "lane": "mwmbl",
+      "sha256": "ecf8abf9d4c06b3a283285248089145176a9297744ebb94a8568d25f730f28db",
+      "ok": false,
+      "captured_at": "2026-12-15T05:22:48.023978+00:00"
+    },
+    {
+      "file": "stract/20261215T052248Z.json",
+      "lane": "stract",
+      "sha256": "e5bada53477325082b4d0cd3a0a759090141f3f3e59a5c5ed3a1a6aa2e43165c",
+      "ok": false,
+      "captured_at": "2026-12-15T05:22:48.812964+00:00"
+    },
+    {
+      "file": "common-crawl/20261215T052300Z.json",
+      "lane": "common-crawl",
+      "sha256": "6caea52f7a0bdbaadfa7429962e9bfa7dc0e227a1d29ac081caa9f57094a1c96",
+      "ok": true,
+      "captured_at": "2026-12-15T05:23:00.720447+00:00"
+    },
+    {
+      "file": "brave/20261215T052300Z.json",
+      "lane": "brave",
+      "sha256": "636c8ecd928e9ee446989e7a3b3c26a3b97353cc2ff798a5700111d3433a43de",
+      "ok": false,
+      "captured_at": "2026-12-15T05:23:00.721106+00:00"
+    },
+    {
+      "file": "tavily/20261215T052300Z.json",
+      "lane": "tavily",
+      "sha256": "fcca4b7a3c0f4731834095f0c9673b3e05bf61bdf72d8390bcfea56e6da97711",
+      "ok": false,
+      "captured_at": "2026-12-15T05:23:00.721450+00:00"
+    },
+    {
+      "file": "google-pse/20261215T052300Z.json",
+      "lane": "google-pse",
+      "sha256": "39ebdbe2df4769cecb3bf3e58b07b037d4f3b1011b1d5ce8b880eebee505dba3",
+      "ok": false,
+      "captured_at": "2026-12-15T05:23:00.721807+00:00"
+    }
+  ]
+}
