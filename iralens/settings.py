@@ -32,7 +32,14 @@ class Settings:
     # Keyless sources first, with an independent crawler-based fallback before
     # Wikipedia. The optional semantic bridge runs last; the operator-configured
     # SearXNG instance is inserted before Bing, and paid backup is opt-in.
-    search_engines: Tuple[str, ...] = ("duckduckgo", "bing", "mojeek", "wikipedia", "semantic-search")
+    #: Default chain: the keyless general lanes first (three HTML lanes plus
+    #: the mesh's independent indexes — diversity is the point), then the
+    #: intent lanes. Marginalia/Mwmbl/Stract carry redundancy when a provider
+    #: walls the HTML lanes (M1 gate: >= 3 general indexes with solo success
+    #: >= threshold — counted over GENERAL_INDEXES only).
+    search_engines: Tuple[str, ...] = ("duckduckgo", "bing", "mojeek",
+                                       "marginalia", "mwmbl", "stract",
+                                       "wikipedia", "semantic-search")
     search_min_engines: int = 2            # engines queried for cross-engine agreement
     search_max_results: int = 8
     search_timeout_seconds: int = 45       # per engine navigation/extraction budget

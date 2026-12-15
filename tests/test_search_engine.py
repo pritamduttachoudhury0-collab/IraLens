@@ -233,11 +233,13 @@ def test_default_chain_uses_no_public_searx_and_includes_official_api_and_paid_o
     # an engine whose optional prerequisite is missing is "not configured",
     # not "failing".
     assert Settings().search_engines == (
-        "duckduckgo", "bing", "mojeek", "wikipedia", "semantic-search")
+        "duckduckgo", "bing", "mojeek", "marginalia", "mwmbl", "stract",
+        "wikipedia", "semantic-search")
 
     engine = SearchEngine(Settings(), backends=build_backends())
     chain, readiness = engine.resolve_chain_with_readiness()
-    assert chain[:4] == ["duckduckgo", "bing", "mojeek", "wikipedia"]
+    assert chain[:7] == ["duckduckgo", "bing", "mojeek", "marginalia",
+                         "mwmbl", "stract", "wikipedia"]
     assert "semantic-search" in readiness
     if shutil.which("mcporter"):
         assert "semantic-search" in chain
