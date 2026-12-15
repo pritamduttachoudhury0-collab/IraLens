@@ -61,6 +61,7 @@ class SearchEngine:
         site_gate: Optional[PerSiteConcurrencyGate] = None,
         breaker: Optional[CircuitBreaker] = None,
         synonyms: Optional[Dict[str, List[str]]] = None,
+        quota: Optional[Any] = None,
     ) -> None:
         self.settings = settings
         self.backends = backends or build_backends()
@@ -76,6 +77,9 @@ class SearchEngine:
             blocked_cooldown=settings.breaker_block_cooldown_seconds,
             state_path=state_dir() / "search-health.sqlite3",
         )
+        # Provider mesh (M1) — built lazily; inert with zero keys configured.
+        self._mesh = None
+        self._quota = quota
 
     # ------------------------------------------------------------ public
     def search(self, question: str, *, filters: Optional[SearchFilters] = None,
@@ -177,6 +181,98 @@ class SearchEngine:
                 readiness[name]["requested_explicitly"] = True
         return ready, readiness
 
+    # --------------------------------------------------- provider mesh (M1)
+    def _mesh_handles(self):
+        """(registry, quota, router), built once per engine instance."""
+        if self._mesh is None:
+            from .providers.quota import QuotaTracker
+            from .providers.registry import build_default_registry
+            from .providers.router import Router
+            registry = build_default_registry(self.backends)
+            quota = self._quota or QuotaTracker()
+            self._mesh = (registry, quota,
+                          Router(registry, quota,
+                                 enabled=self.settings.search_mesh_enabled))
+        return self._mesh
+
+    def _lane_configured(self, name: str) -> bool:
+        if name == "brave":
+            return bool(self.settings.brave_api_key.strip())
+        if name == "tavily":
+            return bool(self.settings.tavily_api_key.strip())
+        if name == "google-pse":
+            return bool(self.settings.google_pse_api_key.strip()
+                        and self.settings.google_pse_cx.strip())
+        return True
+
+    def _route_mesh(self, chain: List[str], question: str, filters: SearchFilters,
+                    readiness: Optional[Dict[str, Any]]):
+        """Quota-aware routing: order the chain for this query-shape and add
+        the lanes the shape calls for.
+
+        The mesh engages only when it is actually in play — a free-tier key is
+        configured or the shape calls for a mesh lane (site:). With zero keys
+        and an ordinary query the chain is returned unchanged: Tier-A is
+        byte-identical, and nothing is written to quota state.
+        """
+        if readiness is None:
+            readiness = {}
+        from .providers.base import QueryShape
+        registry, _quota, router = self._mesh_handles()
+        shape = QueryShape.from_query(
+            question,
+            include_domains=tuple(filters.include_domains),
+            date_from=filters.date_from or "",
+            date_to=filters.date_to or "",
+            language=filters.language or "",
+        )
+        chain = list(chain)
+
+        def _add(name: str) -> None:
+            if name in chain or name not in self.backends:
+                return
+            if not self._lane_configured(name):
+                return
+            chain.append(name)
+            readiness[name] = {"available": True, "reason": "", "paginated": False,
+                               "mesh_routed": True}
+
+        if shape.hard:
+            _add("google-pse")        # reserved lane: hard shapes only
+        if shape.site:
+            _add("common-crawl")      # C-2: structural site: lane (open data)
+        _add("brave")                 # free-tier accelerators join when keyed
+        _add("tavily")
+        keyed = any(self._lane_configured(name) and name in chain
+                    for name in ("brave", "tavily", "google-pse"))
+        mesh_active = keyed or shape.site or any(
+            name in chain for name in ("brave", "tavily", "google-pse",
+                                       "marginalia", "mwmbl", "stract",
+                                       "common-crawl"))
+        if not mesh_active:
+            return chain, shape, False
+        return router.order(chain, shape), shape, True
+
+    def _mesh_account(self, outcomes: List[Any], shape: Any) -> Dict[str, Any]:
+        """Spend quota for attempted lanes and record shape success.
+
+        A provider call counts against its free tier even when the provider
+        answers with an error — that is what the quota means. Shape history
+        feeds the router's ordering for the next query of the same shape.
+        """
+        registry, quota, _router = self._mesh_handles()
+        seen: Dict[str, int] = {}
+        for outcome in outcomes:
+            spec = registry.spec(outcome.engine)
+            if spec is None:
+                continue
+            seen[outcome.engine] = seen.get(outcome.engine, 0) + 1
+            ok = outcome.status == "results"
+            quota.record_outcome(outcome.engine, shape, ok)
+        for name, attempts in seen.items():
+            quota.spend(name, registry.spec(name), n=attempts)
+        return quota.snapshot(registry.specs())
+
     # ----------------------------------------------------------- pipeline
     def _run(self, question: str, filters: SearchFilters, options: SearchOptions,
              chain: List[str], context: Any,
@@ -205,6 +301,16 @@ class SearchEngine:
                 and not filters.date_from and not filters.date_to):
             filters = replace(filters, date_from=news_intent.date_from,
                               date_to=news_intent.date_to)
+
+        # Provider mesh (M1): quota-aware ordering for this query-shape, plus
+        # the lanes the shape calls for (site: -> Common Crawl; hard shapes ->
+        # reserved Google PSE). With zero keys configured and no mesh lane in
+        # play the chain is untouched — Tier-A behavior is preserved exactly.
+        mesh_shape = None
+        mesh_active = False
+        if self.settings.search_mesh_enabled:
+            chain, mesh_shape, mesh_active = self._route_mesh(
+                chain, question, filters, readiness)
 
         # Intent-matched public APIs complement the general engines on their
         # own domains (scholarship, code repositories, and software questions).
@@ -509,6 +615,10 @@ class SearchEngine:
             if timeline.note:
                 summary += f"; timeline: {timeline.note}"
 
+        provider_diagnostics: Dict[str, Any] = {}
+        if mesh_active and mesh_shape is not None:
+            provider_diagnostics = self._mesh_account(outcomes, mesh_shape)
+
         return SearchResponse(
             query=question,
             results=results,
@@ -528,6 +638,7 @@ class SearchEngine:
             news=news_diag,
             events=events_diag,
             trends=trend_signals,
+            providers=provider_diagnostics,
         )
 
     # --------------------------------------------------------- filtering

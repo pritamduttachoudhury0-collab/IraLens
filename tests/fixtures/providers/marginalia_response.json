@@ -1,0 +1,17 @@
+{
+  "query": "solar cell efficiency",
+  "count": 2,
+  "results": [
+    {
+      "title": "A small independent guide to solar panels",
+      "url": "https://lowtechmagazine.com/solar.html",
+      "description": "An independent, non-commercial write-up of photovoltaic panel realities.",
+      "quality": 42
+    },
+    {
+      "title": "Solar efficiency notes",
+      "url": "https://solar-notes.example.net/efficiency",
+      "description": "Hand-written notes on cell efficiency."
+    }
+  ]
+}

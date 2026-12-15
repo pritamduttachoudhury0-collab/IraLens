@@ -12,15 +12,16 @@ from iralens.errors import (
     InvalidInputError,
     SearchEnginesFailedError,
 )
-from iralens.search.schema import SearchResponse
+from iralens.search.schema import EngineOutcome, SearchResponse
+from iralens.sources.search import SearchArtifactList
 
 
-def _response(no_results_reason, results=()):
+def _response(no_results_reason, results=(), outcomes=()):
     return SearchResponse(
         query="q",
         results=list(results),
         queries=[],
-        outcomes=[],
+        outcomes=list(outcomes),
         fallbacks=[],
         filters={},
         cache={},
@@ -34,6 +35,7 @@ class FakeLens:
     """Duck-types the IraLens facade; behaviors configured per test."""
 
     search_result = []
+    search_response = None
     search_error = None
     api_response = None
     research_stop = "max_rounds"
@@ -50,7 +52,8 @@ class FakeLens:
     def search(self, *a, **kw):
         if self.search_error is not None:
             raise self.search_error
-        return self.search_result
+        response = self.search_response if self.search_response is not None else _response("none")
+        return SearchArtifactList(self.search_result, response)
 
     def search_api(self, *a, **kw):
         return self.api_response
@@ -72,6 +75,7 @@ class FakeLens:
 def fake_lens(monkeypatch):
     monkeypatch.setattr(cli, "IraLens", FakeLens)
     FakeLens.search_result = []
+    FakeLens.search_response = None
     FakeLens.search_error = None
     FakeLens.api_response = _response("none")
     FakeLens.research_stop = "max_rounds"
@@ -156,3 +160,51 @@ def test_print_url_json(fake_lens, capsys):
     assert code == cli.EXIT_OK
     assert body["url"].startswith("https://github.com/")
     assert body["version"]
+
+
+# -------------------------------------------------- H-1: search output parity
+def test_search_output_carries_outcomes_and_reason(fake_lens, capsys):
+    """`iralens search` prints `outcomes` + `no_results_reason`, not bare []."""
+    import json
+
+    FakeLens.search_result = []
+    FakeLens.search_response = _response(
+        "no_results",
+        outcomes=[EngineOutcome(engine="bing", status="empty", kind="empty", count=0)],
+    )
+    code = _run(["--json", "search", "q"])
+    body = json.loads(capsys.readouterr().out)
+    assert code == cli.EXIT_OK
+    assert body["results"] == []
+    assert body["no_results_reason"] == "no_results"
+    assert body["outcomes"][0]["engine"] == "bing"
+    assert body["summary"] == "s"
+
+
+def test_search_output_with_results_keeps_artifact_shape(fake_lens, capsys):
+    import json
+
+    class FakeArtifact:
+        def to_dict(self):
+            return {"title": "t", "url": "https://example.org/x"}
+
+    FakeLens.search_result = [FakeArtifact()]
+    FakeLens.search_response = _response(
+        "none", outcomes=[EngineOutcome(engine="bing", status="results", kind="ok", count=1)])
+    code = _run(["--json", "search", "q"])
+    body = json.loads(capsys.readouterr().out)
+    assert code == cli.EXIT_OK
+    assert body["results"][0]["url"] == "https://example.org/x"
+    assert body["no_results_reason"] == "none"
+    assert body["outcomes"][0]["status"] == "results"
+
+
+def test_search_filtered_out_reports_the_reason(fake_lens, capsys):
+    import json
+
+    FakeLens.search_result = []
+    FakeLens.search_response = _response("filtered_out")
+    code = _run(["search", "q"])
+    body = json.loads(capsys.readouterr().out)
+    assert code == cli.EXIT_OK
+    assert body["no_results_reason"] == "filtered_out"   # never a bare []

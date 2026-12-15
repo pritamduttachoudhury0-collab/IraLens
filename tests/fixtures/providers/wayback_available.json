@@ -1,0 +1,11 @@
+{
+  "archived_snapshots": {
+    "closest": {
+      "status": "200",
+      "available": true,
+      "url": "https://web.archive.org/web/20250401120000/https://example.org/gone",
+      "timestamp": "20250401120000"
+    }
+  },
+  "url": "https://example.org/gone"
+}

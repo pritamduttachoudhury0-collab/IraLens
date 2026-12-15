@@ -12,10 +12,14 @@ fix rather than asserted.
     python benchmarks/project_score.py
     python benchmarks/project_score.py --baseline /path/to/iralens.jsonl
 
-The baseline it reads is the audit's own captured 3,000-query run. It lives
-outside this repository (it is the audit's evidence bundle); pass `--baseline`
-to point at it. Without it the tool still reports the corpus facts and the
-fix mapping.
+Baseline provenance (H-4): the preferred baseline is the audit's own captured
+3,000-query run, vendored at `benchmarks/audit3000/baseline/` (drop the
+capture in there — see that directory's README — or pass `--baseline`).
+If a clone has no vendored capture, the tool regenerates a baseline through
+the deterministic OFFLINE pipeline (stub provider) and says so in the banner
+and in every derived output. That replay is NOT the audit's live capture and
+must never be described as such; the audit's manual evaluations are likewise
+reported as `n/a` when they are not vendored.
 """
 
 from __future__ import annotations
@@ -36,10 +40,11 @@ from benchmarks.run_audit3000 import (  # noqa: E402
     score_record,
 )
 
-DEFAULT_BASELINE = Path("/tmp/audit-bundle/iralens-audit/records/iralens.jsonl")
-DEFAULT_FAILURES = Path("/tmp/audit-bundle/iralens-audit/records/failures.jsonl")
-DEFAULT_EVALUATIONS = Path("/tmp/audit-bundle/iralens-audit/records/evaluations.jsonl")
+DEFAULT_BASELINE = REPO / "benchmarks" / "audit3000" / "baseline" / "iralens.jsonl"
+DEFAULT_FAILURES = REPO / "benchmarks" / "audit3000" / "baseline" / "failures.jsonl"
+DEFAULT_EVALUATIONS = REPO / "benchmarks" / "audit3000" / "baseline" / "evaluations.jsonl"
 OUT_DIR = REPO / "benchmarks" / "results" / "project_score"
+OFFLINE_BASELINE = OUT_DIR / "baseline-offline.jsonl"
 
 #: How each fix removes each family, and what remains afterwards.
 #:
@@ -115,14 +120,37 @@ def _load_jsonl(path: Path) -> List[Dict[str, Any]]:
     return out
 
 
+def _regenerate_offline_baseline(n: int) -> List[Dict[str, Any]]:
+    """Rebuild a replayable baseline through the deterministic offline pipeline.
+
+    The result is cached at OFFLINE_BASELINE and reused while it still covers
+    the corpus. It is a STUB-PROVIDER capture, never the audit's live run.
+    """
+    if OFFLINE_BASELINE.exists():
+        cached = _load_jsonl(OFFLINE_BASELINE)
+        if len(cached) == n:
+            print(f"reusing cached offline baseline ({len(cached)} rows)")
+            return cached
+    from benchmarks.run_audit3000 import run_offline_pipeline
+
+    out_dir = OUT_DIR / "audit3000-offline"
+    run_offline_pipeline(rows=load_corpus(), out_dir=out_dir)
+    src = out_dir / "records-offline.jsonl"
+    OFFLINE_BASELINE.write_text(src.read_text(encoding="utf-8"), encoding="utf-8")
+    return _load_jsonl(OFFLINE_BASELINE)
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--baseline", type=Path, default=DEFAULT_BASELINE,
-                        help="the audit's captured 3,000-query run (JSONL)")
-    parser.add_argument("--failures", type=Path, default=DEFAULT_FAILURES,
-                        help="the audit's failure index (JSONL)")
-    parser.add_argument("--evaluations", type=Path, default=DEFAULT_EVALUATIONS,
-                        help="the audit's per-query evaluations (JSONL)")
+    parser.add_argument("--baseline", type=Path, default=None,
+                        help="the audit's captured 3,000-query run (JSONL); "
+                             "defaults to benchmarks/audit3000/baseline/iralens.jsonl")
+    parser.add_argument("--failures", type=Path, default=None,
+                        help="the audit's failure index (JSONL); defaults to "
+                             "benchmarks/audit3000/baseline/failures.jsonl")
+    parser.add_argument("--evaluations", type=Path, default=None,
+                        help="the audit's per-query evaluations (JSONL); defaults to "
+                             "benchmarks/audit3000/baseline/evaluations.jsonl")
     args = parser.parse_args()
 
     corpus = load_corpus()
@@ -132,14 +160,39 @@ def main() -> int:
     print("=" * 78)
     print(f"corpus: {n} queries (sha256 verified)")
 
-    records = _load_jsonl(args.baseline)
-    failures = _load_jsonl(args.failures)
-    evaluations = _load_jsonl(args.evaluations)
+    for label, given in (("baseline", args.baseline), ("failures", args.failures),
+                         ("evaluations", args.evaluations)):
+        if given is not None and not given.exists():
+            print(f"{label} not found: {given}", file=sys.stderr)
+            return 2
+
+    baseline_path = args.baseline if args.baseline is not None else DEFAULT_BASELINE
+    failures_path = args.failures if args.failures is not None else DEFAULT_FAILURES
+    evaluations_path = (args.evaluations if args.evaluations is not None
+                        else DEFAULT_EVALUATIONS)
+
+    records = _load_jsonl(baseline_path)
+    baseline_note = str(baseline_path)
+    offline_fallback = False
     if not records:
-        print(f"\nbaseline not found at {args.baseline}")
-        print("The audit's captured run is not part of this repository.")
-        print("Pass --baseline /path/to/iralens.jsonl to project the score.")
-        return 2
+        # H-4: this clone carries no vendored audit capture. Regenerate a
+        # baseline through the deterministic offline pipeline and label it
+        # unmissably — the numbers below then describe the pipeline's shape
+        # under a stub provider, NOT the audit's live findings.
+        print(f"\nno vendored audit baseline at {DEFAULT_BASELINE}")
+        print("(drop the audit's capture there — see benchmarks/audit3000/baseline/"
+              "README.md — or pass --baseline).")
+        print("regenerating a baseline through the deterministic OFFLINE pipeline")
+        print("(stub provider) ...")
+        records = _regenerate_offline_baseline(n)
+        baseline_path = OFFLINE_BASELINE
+        offline_fallback = True
+        baseline_note = (f"{OFFLINE_BASELINE} — OFFLINE-PIPELINE capture over the stub "
+                         "provider, NOT the audit's live capture; the projection below "
+                         "describes the pipeline's shape under a stub, not the "
+                         "audit's findings")
+    failures = _load_jsonl(failures_path)
+    evaluations = _load_jsonl(evaluations_path)
 
     # ---- 1. the audit's own failure index -------------------------------
     index: Dict[str, Set[str]] = defaultdict(set)
@@ -162,6 +215,10 @@ def main() -> int:
             confirmed_defective.add(str(e.get("query_id")))
         elif judgment == "unresolved":
             unresolved_relevance.add(str(e.get("query_id")))
+
+    print(f"\nbaseline in use: {baseline_note}")
+    print(f"failure index:   {failures_path if failures else 'not vendored with this clone'}")
+    print(f"evaluations:     {evaluations_path if evaluations else 'not vendored with this clone'}")
 
     print("\n1. THE AUDIT'S OWN FAILURE INDEX (as captured)")
     print("-" * 78)
@@ -276,32 +333,46 @@ def main() -> int:
     b = confirmed_defective
     print(f"   (a) no CODE-caused failure   {n - a:>5}/{n}  = {(n - a) / n * 100:5.1f}%")
     print("       what the project controls; the number that should be 100%")
-    print(f"   (b) no defect at all         {n - len(b):>5}/{n}  = "
-          f"{(n - len(b)) / n * 100:5.1f}%")
-    print(f"       using the audit's own MANUALLY CONFIRMED relevance defects "
-          f"({len(b)} of {n})")
+    if b:
+        print(f"   (b) no defect at all         {n - len(b):>5}/{n}  = "
+              f"{(n - len(b)) / n * 100:5.1f}%")
+        print(f"       using the audit's own MANUALLY CONFIRMED relevance defects "
+              f"({len(b)} of {n})")
+    else:
+        print("   (b) no defect at all             n/a — the audit's manual evaluations")
+        print("       (evaluations.jsonl) are not vendored with this clone. The audit's")
+        print("       own count was 2,955/3,000 (45 confirmed relevance defects); it is")
+        print("       reported from the audit's register, not recomputed here.")
     print(f"   (c) no finding at all        {healthy.get('clean', 0):>5}/{n}  = "
           f"{healthy.get('clean', 0) / n * 100:5.1f}%")
     print(f"       strictest reading: the coverage proxy still objects to "
           f"{healthy.get('unresolved_only', 0)} queries")
     print()
-    print("   Which of these answers 'how many queries return real results'?")
-    print("   (b). It is the audit's own count: every query except the 45 whose")
-    print("   results a human read and judged to be unrelated or generic filler.")
-    print("   (a) is what this project controls; (c) is the strictest reading of")
-    print("   the audit's index, in which an unresolved upstream finding is not")
-    print("   a pass either.")
-    print()
-    print("   ONE CAVEAT on (c), stated rather than buried: the coverage verdict")
-    print("   is computed on the baseline's CAPTURED results, and those were")
-    print("   recorded while DuckDuckGo was behind a captcha, so the loose")
-    print("   engine (Bing) was the only one standing. Live, the captcha'd")
-    print("   engine returns 10 of 10 on-target results for the full question")
-    print("   where the loose one returns 0 of 10 (benchmarks/ab_query_forms.py).")
-    print(f"   The {healthy.get('unresolved_only', 0)} unresolved queries would")
-    print("   therefore mostly clear with a healthy provider -- but four")
-    print("   questions are not enough to put a number on that, so no number is")
-    print("   put on it. The projection does not claim it.")
+    if b:
+        print("   Which of these answers 'how many queries return real results'?")
+        print("   (b). It is the audit's own count: every query except the 45 whose")
+        print("   results a human read and judged to be unrelated or generic filler.")
+        print("   (a) is what this project controls; (c) is the strictest reading of")
+        print("   the audit's index, in which an unresolved upstream finding is not")
+        print("   a pass either.")
+        print()
+    if offline_fallback:
+        print("   NOTE: this run replays a STUB-PROVIDER baseline. The audit's own")
+        print("   coverage caveat (results recorded while a provider was captcha'd)")
+        print("   does not apply here; these numbers describe the pipeline's shape")
+        print("   under a stub only.")
+        print()
+    else:
+        print("   ONE CAVEAT on (c), stated rather than buried: the coverage verdict")
+        print("   is computed on the baseline's CAPTURED results, and those were")
+        print("   recorded while DuckDuckGo was behind a captcha, so the loose")
+        print("   engine (Bing) was the only one standing. Live, the captcha'd")
+        print("   engine returns 10 of 10 on-target results for the full question")
+        print("   where the loose one returns 0 of 10 (benchmarks/ab_query_forms.py).")
+        print(f"   The {healthy.get('unresolved_only', 0)} unresolved queries would")
+        print("   therefore mostly clear with a healthy provider -- but four")
+        print("   questions are not enough to put a number on that, so no number is")
+        print("   put on it. The projection does not claim it.")
 
     # ---- 6. proxy calibration -------------------------------------------
     if confirmed_defective:
@@ -339,9 +410,15 @@ def main() -> int:
         },
         "headline": {
             "no_code_caused_failure": f"{n - a}/{n}",
-            "no_defect_at_all_audit_manual": f"{n - len(b)}/{n}",
+            "no_defect_at_all_audit_manual": (
+                f"{n - len(b)}/{n}" if b
+                else "n/a — evaluations.jsonl not vendored with this clone; "
+                     "the audit's register reports 2955/3000"),
             "no_finding_at_all_strict": f"{healthy.get('clean', 0)}/{n}",
         },
+        "baseline_source": baseline_note,
+        "offline_stub_baseline": offline_fallback,
+        "audit_evaluations_vendored": bool(evaluations),
         "fix_semantics": FIX_SEMANTICS,
     }
     out = OUT_DIR / "projection.json"

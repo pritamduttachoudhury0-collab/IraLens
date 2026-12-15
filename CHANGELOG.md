@@ -2,13 +2,78 @@
 
 All notable changes to this project are documented here, newest first.
 
-## Unreleased
+## 0.4.0 — 2026-12-15
 
-Recent-news retrieval rebuilt, **archive and regional news lanes added**,
-browser-engine lifecycle hardened, and the news attack surface pinned with
-security regressions. Everything below is covered by the offline suite;
-**live provider validation is still pending** (the work environment had no
-outbound access to the news providers, so no live /25 score is claimed).
+The shipping release. Three bodies of work, each covered by the offline
+suite (**1,187 tests green on Python 3.10–3.13 in CI**, run 49502579768):
+the **provider mesh**, the **honesty and platform hardening** ("Green &
+Honest"), and the **news retrieval rebuild** with archive and regional
+lanes. Live numbers in the README's measured table carry their CI run ids;
+targets that were not met say so (the keyless replacement rate is 0.785
+against a 0.87 target — measured, not hidden).
+
+### Added — provider mesh (quota-aware multi-provider search)
+
+All lanes are $0. Free-tier keys are optional accelerators, never
+requirements; with zero keys configured the engine behaves exactly as
+before and the offline gates pass.
+
+- **Provider registry + quota-aware router**
+  (`iralens/search/providers/`). Providers declare capabilities (native
+  `site:`, date filtering, locale), quota windows and health; the router
+  orders the chain per query-shape by capability, circuit health, remaining
+  quota and historical success. Reserved lanes (Google PSE) lead only hard
+  date+site shapes; free tiers are conserved on easy queries; an exhausted
+  lane is dropped with a never-empty fallback chain. Spend lives in
+  `~/.iralens/state/provider-quota.json`.
+- **Free-tier lanes** behind `iralens configure providers`: Brave
+  (~2,000/mo), Tavily (~1,000/mo), Google PSE (~100/day, reserved).
+  Unconfigured lanes raise a typed `not_configured` — never a silent skip.
+- **Keyless independent indexes** Marginalia and Mwmbl (the Stract lane was
+  retired: the service is defunct, verified 2026-12-15 — the adapter stays
+  for self-hosted instances).
+- **Common Crawl adapter with native `site:`** (url-index `matchType=domain`)
+  — one of the two backends with structural domain scoping (with Google
+  PSE's `siteSearch`). Capture timestamps are never presented as
+  publication dates.
+- **Wayback CDX dead-link recovery in the read path (R-4).** A page that
+  fails `page_unavailable` may be answered by its archive snapshot —
+  always labelled `retrieval_method: "archive:wayback"` with the capture
+  timestamp. Rate-limit and captcha walls are **never** archived around,
+  and a snapshot that is itself a wall is rejected, not served.
+- **Quota spend is visible**: `SearchResponse.providers` diagnostics,
+  a `providers` block in `iralens doctor`, and `iralens configure
+  providers` — keys are reported set/not-set, never their values.
+- **`benchmarks/capture_live.py` + the `Nightly mesh canary` workflow.**
+  The capture job records sanitized raw provider responses as the fixtures
+  the offline contract tests pin against; the canary measures the mesh
+  gate live and annotates the numbers. The redundancy metric counts
+  **general indexes only** — verticals and URL indexes cannot inflate it.
+  Live measurements and the honest gap analysis are in the README's
+  measured table.
+
+### Fixed — honesty and platform hardening
+
+- Every empty answer names a reason; every failure is a typed error.
+  Partial benchmark runs report `not_run` per phase instead of passing on
+  absent data, and unmeasured claims stay `NOT_MEASURED` with a
+  generator-checked measured table.
+- Challenge/interstitial detection is context-aware: a wall is a typed
+  `captcha` / `rate_limited` refusal, prose alone is not — regression-
+  tested against fixture pages, and walls are never routed around.
+- Live integration tests refuse to fabricate: without egress they skip
+  with a typed reason instead of inventing results.
+- Release version agreement is a test, not a convention: packaging,
+  runtime, the MCP handshake, the README badge and this changelog must
+  agree.
+
+### Changed — platform
+
+- CI matrix is Python 3.10–3.13 with a coverage ratchet (floor 76).
+- Wall-clock lint: no live-clock tests against hardcoded dates.
+- Default search chain gains the mesh's independent indexes so redundancy
+  survives a walled provider (measured: Bing 0.95 and Mwmbl 0.9833 solo
+  from CI addresses, where the HTML lanes are captcha'd).
 
 ### Added — archive, regional and story-level news
 
@@ -343,7 +408,7 @@ covered by the test suite.
 - `README.md` and `docs/getting-started.md`: how to enable stealth, install
   the optional `iralens[stealth]` TLS backend, and configure a solver with
   the operator's own credentials.
-- `BROWSER_RESILIENCE_IMPLEMENTATION_REPORT.md`: implementation report
+- `docs/reports/BROWSER_RESILIENCE_IMPLEMENTATION_REPORT.md`: implementation report
   separating verified facts from inferred conclusions and untested
   assumptions; `docs/OBSCURA_UPGRADE_REPORT.md` records the upstream audit.
 

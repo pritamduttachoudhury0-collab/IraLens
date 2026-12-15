@@ -12,7 +12,7 @@
 
 ## Results
 
-- `.venv/bin/python benchmark/holdout/evaluate_extraction.py` → **100/100 (1.000)**
+- `.venv/bin/python benchmarks/holdout/evaluate_extraction.py` → **100/100 (1.000)**
   expected spans present using the local HTML extractor on synthetic fixture pages.
   This is a deterministic smoke measure on generated HTML, not 100 independent
   live pages. The requested real-page extraction benchmark and exact-span accuracy

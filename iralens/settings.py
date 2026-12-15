@@ -32,7 +32,17 @@ class Settings:
     # Keyless sources first, with an independent crawler-based fallback before
     # Wikipedia. The optional semantic bridge runs last; the operator-configured
     # SearXNG instance is inserted before Bing, and paid backup is opt-in.
-    search_engines: Tuple[str, ...] = ("duckduckgo", "bing", "mojeek", "wikipedia", "semantic-search")
+    #: Default chain: the keyless general lanes first (three HTML lanes plus
+    #: the mesh's independent indexes — diversity is the point), then the
+    #: intent lanes. Marginalia/Mwmbl carry redundancy when a provider walls
+    #: the HTML lanes (M1 gate: >= 3 general indexes with solo success >=
+    #: threshold — counted over GENERAL_INDEXES only). Stract is NOT here:
+    #: its search service was retired (repository archived 2026; verified
+    #: live 2026-12-15 — see docs/search.md). The adapter stays registered
+    #: for self-hosted Stract instances.
+    search_engines: Tuple[str, ...] = ("duckduckgo", "bing", "mojeek",
+                                       "marginalia", "mwmbl",
+                                       "wikipedia", "semantic-search")
     search_min_engines: int = 2            # engines queried for cross-engine agreement
     search_max_results: int = 8
     search_timeout_seconds: int = 45       # per engine navigation/extraction budget
@@ -139,6 +149,20 @@ class Settings:
     #: keyless search still has low answer coverage. Off unless the operator
     #: explicitly enables quality-based paid fallback.
     search_paid_fallback_on_low_coverage: bool = False
+    # --- provider mesh (M1): free-tier lanes are optional accelerators -------
+    # With ZERO keys configured the mesh is inert and the Tier-A keyless path
+    # is exactly what it was. Keys are read from config or IRALENS_<KEY> env;
+    # they are never printed by doctor/config output.
+    search_mesh_enabled: bool = True       # quota-aware routing + site: lanes
+    brave_api_key: str = ""                # Brave Search API free tier (~2k/mo)
+    tavily_api_key: str = ""               # Tavily free tier (~1k/mo)
+    google_pse_api_key: str = ""           # Google Programmable Search (~100/day)
+    google_pse_cx: str = ""                # the PSE engine id (not secret)
+    common_crawl_index: str = ""           # "" = newest from collinfo.json
+    #: Read path (R-4): when a page is gone, ask the Wayback Machine for a
+    #: snapshot before reporting page_unavailable. Snapshots are always
+    #: reported as archive reads, never as the live page.
+    wayback_fallback_enabled: bool = True
     # --- local OCR for scanned PDFs (system tools are optional) ---------------
     # Try local OCR on scans by default when both host tools exist. No cloud OCR;
     # missing tools produce a typed, actionable error. Opt out with the env key.

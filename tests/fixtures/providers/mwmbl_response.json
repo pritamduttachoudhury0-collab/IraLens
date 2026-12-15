@@ -1,0 +1,32 @@
+[
+  {
+    "url": "https://optics.org/news/10/10/40",
+    "title": [
+      {"value": "Solar", "is_bold": true},
+      {"value": " ", "is_bold": false},
+      {"value": "cell", "is_bold": true},
+      {"value": " ", "is_bold": false},
+      {"value": "efficiency", "is_bold": true},
+      {"value": " boosted by bio-material", "is_bold": false}
+    ],
+    "extract": [
+      {"value": " This website uses cookies to provide you with a variety of services and to improve the usability of our website.", "is_bold": false}
+    ],
+    "source": "mwmbl"
+  },
+  {
+    "url": "https://www.pv-tech.org/tag/cell-efficiency/",
+    "title": [
+      {"value": "cell", "is_bold": true},
+      {"value": " ", "is_bold": false},
+      {"value": "efficiency", "is_bold": true},
+      {"value": " Archives - PV Tech", "is_bold": false}
+    ],
+    "extract": [
+      {"value": " City University of Hong Kong has announced an improvement of perovskite ", "is_bold": false},
+      {"value": "solar", "is_bold": true},
+      {"value": " cells as a research team engineered a type of self-assembled monolayer.", "is_bold": false}
+    ],
+    "source": "mwmbl"
+  }
+]

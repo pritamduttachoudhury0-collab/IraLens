@@ -1,0 +1,18 @@
+{
+  "lane": "stract",
+  "query": "solar cell efficiency",
+  "ok": false,
+  "request": {
+    "url": "https://stract.com/api/search",
+    "headers": {
+      "Content-Type": "application/json",
+      "Accept": "application/json",
+      "User-Agent": "IraLens/0.1"
+    },
+    "body": "{\"query\": \"solar cell efficiency\", \"num_results\": 5}"
+  },
+  "response": "",
+  "reason": "source_unavailable",
+  "detail": "code=308 cross_origin_redirect",
+  "captured_at": "2026-12-15T05:22:48.812964+00:00"
+}

@@ -31,7 +31,7 @@ from .errors import (
 )
 from .model import Artifact, SearchResult
 
-__version__ = "0.3.5"
+__version__ = "0.4.0"
 
 __all__ = [
     "IraLens",

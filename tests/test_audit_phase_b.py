@@ -243,18 +243,21 @@ def test_E20_unknown_dates_can_be_excluded():
         handled = {}
 
         def search(self, query, filters, limit, context, *, offset=0):
-            return [_hit("https://a.example/1", published="2026-01-01"),
+            # 2020 dates: outside the wall-clock lint's rolling window — this
+            # test compares explicit filter arguments to explicit hit dates,
+            # so the values themselves are arbitrary.
+            return [_hit("https://a.example/1", published="2020-01-01"),
                     _hit("https://a.example/2", published=None)]
 
     settings = Settings(search_engines=("fake",), search_min_engines=1,
                         retry_base_delay_seconds=0.0, retry_max_delay_seconds=0.0)
     engine = SearchEngine(settings, backends={"fake": _Backend()})
-    kept = engine.search("solar", filters=SearchFilters(date_from="2026-01-01"),
+    kept = engine.search("solar", filters=SearchFilters(date_from="2020-01-01"),
                          options=SearchOptions(reformulate=False))
     assert len(kept.results) == 2, "unknown dates are kept by default"
 
     strict = engine.search("solar",
-                            filters=SearchFilters(date_from="2026-01-01",
+                            filters=SearchFilters(date_from="2020-01-01",
                                                   exclude_unknown_dates=True),
                             options=SearchOptions(reformulate=False))
     assert [r.url for r in strict.results] == ["https://a.example/1"]

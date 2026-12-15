@@ -539,6 +539,67 @@ class WebSource(Source):
 
     def read_url(self, url: str, context: "Context", mode: str = "auto",
                  max_chars: int = 20000) -> Artifact:
+        """Read a page; when the live page is gone, ask the Wayback Machine.
+
+        R-4: dead-link recovery. Only a true `page_unavailable` (404, DNS
+        gone, connection refused) falls back to an archive snapshot — a wall
+        (captcha, rate limit, auth) is reported as a wall and never routed
+        around. An archived answer is labeled `archive:wayback` with its
+        capture timestamp; it is never presented as the live page.
+        """
+        try:
+            return self._read_url_live(url, context, mode=mode, max_chars=max_chars)
+        except PageUnavailableError as exc:
+            if getattr(exc, "error_type", "") != "page_unavailable":
+                raise          # walls and rate limits: report, never bypass
+            recovered = self._read_wayback_snapshot(
+                url, context, max_chars=max_chars, cause=exc)
+            if recovered is not None:
+                return recovered
+            raise
+
+    def _read_wayback_snapshot(self, url: str, context: "Context", *,
+                               max_chars: int, cause: Exception) -> Optional[Artifact]:
+        """Closest Wayback snapshot of a dead page, or None (report the failure)."""
+        settings = Settings.from_config(getattr(context, "config", None))
+        if not settings.wayback_fallback_enabled:
+            return None
+        from ..search.providers.adapters.wayback import find_snapshot
+        try:
+            snapshot = find_snapshot(url)
+        except Exception:
+            return None      # the archive is unreachable: report the real failure
+        if not snapshot:
+            return None      # no snapshot exists: report the real failure
+        try:
+            markdown, method = self._fetch_static(snapshot["url"], settings)
+            _reject_if_challenge(markdown.encode("utf-8", errors="ignore"),
+                                 url=snapshot["url"])
+        except (PageUnavailableError, ExtractionError, OperationTimeoutError):
+            return None
+        flags = content_guard.scan(markdown)
+        content, truncated = content_guard.truncate_text(markdown, max_chars)
+        artifact = _static_artifact(
+            snapshot["url"], content,
+            cache={"status": "miss"}, flags=flags, truncated=truncated,
+            total_chars=len(markdown), max_chars=max_chars, method=method,
+            retrieval={"final_url": snapshot["url"],
+                       "effective_url": snapshot["url"], "status_code": 200})
+        artifact.requested_url = url
+        artifact.url = url
+        artifact.retrieval_method = "archive:wayback"
+        artifact.metadata["retrieval_method"] = "archive:wayback"
+        artifact.metadata["archive"] = {"provider": "wayback",
+                                        "timestamp": snapshot["timestamp"],
+                                        "snapshot_url": snapshot["url"]}
+        artifact.warnings.append(
+            "the live page is unavailable; answered from the Wayback Machine "
+            f"snapshot captured {snapshot['timestamp']} "
+            f"({getattr(cause, 'error_type', 'page_unavailable')})")
+        return artifact
+
+    def _read_url_live(self, url: str, context: "Context", mode: str = "auto",
+                       max_chars: int = 20000) -> Artifact:
         safe_url = normalize_public_http_url(url)
         settings = Settings.from_config(context.config)
         cache = ResponseCache(enabled=settings.cache_enabled)

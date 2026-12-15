@@ -113,13 +113,13 @@ def test_agreement_queries_second_engine_and_ranks_shared_page_higher(tmp_path):
 
 def test_filters_post_applied_and_reported(tmp_path):
     hits = [("Old", "https://news.example.com/a", "", "2019-01-01"),
-            ("New", "https://news.example.com/b", "", "2025-06-01"),
+            ("New", "https://news.example.com/b", "", "2020-06-01"),
             ("Unknown date", "https://other.org/c", "", None),
-            ("Off domain", "https://blocked.test/d", "", "2025-06-01"),
+            ("Off domain", "https://blocked.test/d", "", "2020-06-01"),
             ("PDF", "https://files.example.com/paper.pdf", "", None)]
     engine = make_engine(tmp_path, [FakeBackend("duckduckgo", hits=hits)], search_engines=("duckduckgo",),
                          search_min_engines=1)
-    filters = SearchFilters.build(date_from="2024-01-01", exclude_domains=["blocked.test"])
+    filters = SearchFilters.build(date_from="2020-01-01", exclude_domains=["blocked.test"])
     resp = engine.search("news", filters=filters, options=SearchOptions(reformulate=False, cache="bypass"))
     titles = [r.title for r in resp.results]
     assert "Old" not in titles and "Off domain" not in titles
@@ -233,11 +233,13 @@ def test_default_chain_uses_no_public_searx_and_includes_official_api_and_paid_o
     # an engine whose optional prerequisite is missing is "not configured",
     # not "failing".
     assert Settings().search_engines == (
-        "duckduckgo", "bing", "mojeek", "wikipedia", "semantic-search")
+        "duckduckgo", "bing", "mojeek", "marginalia", "mwmbl",
+        "wikipedia", "semantic-search")
 
     engine = SearchEngine(Settings(), backends=build_backends())
     chain, readiness = engine.resolve_chain_with_readiness()
-    assert chain[:4] == ["duckduckgo", "bing", "mojeek", "wikipedia"]
+    assert chain[:6] == ["duckduckgo", "bing", "mojeek", "marginalia",
+                         "mwmbl", "wikipedia"]
     assert "semantic-search" in readiness
     if shutil.which("mcporter"):
         assert "semantic-search" in chain

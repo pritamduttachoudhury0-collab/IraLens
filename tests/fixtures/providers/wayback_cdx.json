@@ -1,0 +1,5 @@
+[
+  ["urlkey", "timestamp", "original", "mimetype", "statuscode", "digest", "length"],
+  ["org,example)/gone", "20250401120000", "https://example.org/gone", "text/html", "200", "ABC123", "1024"],
+  ["org,example)/gone", "20240401120000", "https://example.org/gone", "text/html", "200", "DEF456", "2048"]
+]

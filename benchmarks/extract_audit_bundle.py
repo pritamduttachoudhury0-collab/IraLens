@@ -12,7 +12,10 @@ fence-matching extractor loses them.
 
 This script uses the footer markers instead, and verifies every recovered
 file against its declared hash. It is the recovery step for the audit
-bundle; it is not part of the product.
+bundle; it is not part of the product. Recovered files land in
+`benchmarks/audit3000/baseline/` (the vendored slot `project_score.py`
+reads — see its README), with the `records/` prefix flattened so the three
+JSONLs sit at the top level.
 
     python benchmarks/extract_audit_bundle.py
 """
@@ -24,8 +27,9 @@ import json
 import re
 from pathlib import Path
 
+REPO = Path(__file__).resolve().parent.parent
 UPLOADS = Path("/tmp/arena-coding-uploads")
-OUT = Path("/tmp/audit-bundle/iralens-audit")
+OUT = REPO / "benchmarks" / "audit3000" / "baseline"
 PARTS = ["weaknesses_part1.md", "weaknesses_part2.md",
          "weaknesses_part3.md", "weaknesses_part4.md"]
 
@@ -88,8 +92,11 @@ def main() -> int:
         # The split already carries the file's own trailing newline; adding
         # another makes every file one byte too long.
         payload = "\n".join(body)
-        target = OUT / rel.replace("iralens-audit/", "", 1) if rel.startswith(
-            "iralens-audit/") else OUT / rel
+        rel_path = (rel.replace("iralens-audit/", "", 1)
+                    if rel.startswith("iralens-audit/") else rel)
+        if rel_path.startswith("records/"):
+            rel_path = rel_path[len("records/"):]
+        target = OUT / rel_path
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_text(payload, encoding="utf-8")
         recovered += 1

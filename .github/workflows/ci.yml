@@ -11,7 +11,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        python-version: ["3.10", "3.12"]
+        # M0 gate: green on 3.10 through 3.13 (3.14 opts in once the
+        # dependency floor — mini-racer>=0.14 — is verified there).
+        python-version: ["3.10", "3.11", "3.12", "3.13"]
     steps:
       - uses: actions/checkout@v4
 
@@ -30,5 +32,60 @@ jobs:
       - name: Type check (mypy)
         run: mypy iralens
 
-      - name: Offline test suite
-        run: python -m pytest -q
+      - name: Wall-clock lint (no live-clock tests against hardcoded dates)
+        run: python scripts/wall_clock_lint.py
+
+      # The coverage floor is a RATCHET: it may be raised when coverage
+      # grows and lowered only when the team explicitly agrees to it.
+      # Never wire coverage to gate correctness claims on its own.
+      - name: Offline test suite (coverage floor 76%, ratchet-only)
+        run: |
+          set -o pipefail
+          python -m pytest -q --cov=iralens --cov-report=term --cov-fail-under=76 2>&1 | tee pytest-output.txt
+
+      # Make results readable from the checks API (annotations), not only
+      # from the (sometimes unreachable) log archive: failures as errors,
+      # the suite summary and precise coverage as notices.
+      - name: Report pytest results as annotations
+        if: always()
+        run: |
+          python - <<'EOF'
+          import json, pathlib, subprocess, sys
+          out = pathlib.Path("pytest-output.txt")
+          lines = out.read_text(errors="replace").splitlines() if out.exists() else []
+          for line in lines:
+              s = line.strip()
+              if s.startswith(("FAILED ", "ERROR ")):
+                  print(f"::error title=pytest::{s}")
+          for line in reversed(lines):
+              s = line.strip()
+              if "passed" in s and ("skipped" in s or "failed" in s):
+                  print(f"::notice title=pytest::{s}")
+                  break
+          try:
+              subprocess.run([sys.executable, "-m", "coverage", "json", "-o", "cov.json"],
+                             check=True, capture_output=True)
+              pct = json.loads(pathlib.Path("cov.json").read_text())["totals"]["percent_covered"]
+              print(f"::notice title=coverage::precise total {pct:.2f}% "
+                    "(floor compares integer-rounded)")
+          except Exception as exc:
+              print(f"::notice title=coverage::unavailable ({exc})")
+          EOF
+
+      - name: Benchmark harness self-test (offline, includes H-5 partial-run semantics)
+        run: python benchmarks/run_benchmark.py --self-test
+
+      - name: Audit acceptance suite (17 offline checks)
+        run: python benchmarks/acceptance_17.py
+
+      - name: Scraping probes (read/extract offline probes)
+        run: python benchmarks/run_scraping.py
+
+      - name: Frozen 3,000-query corpus through the offline pipeline
+        run: python benchmarks/run_audit3000.py --offline-pipeline
+
+      - name: Honesty phase (typed failures, D-079 exit codes; NOT_RUN scoped per phase)
+        run: python benchmarks/run_benchmark.py --honesty --with-tests --no-benchmarks-md
+
+      - name: Measured table generated from benchmarks/measured.json
+        run: python scripts/gen_measured_table.py --check

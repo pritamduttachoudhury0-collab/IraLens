@@ -1,0 +1,49 @@
+{
+  "_type": "websites",
+  "webpages": [
+    {
+      "title": "Solar cell efficiency explained",
+      "url": "https://example.org/solar-efficiency",
+      "site": "example.org",
+      "domain": "example.org",
+      "prettyUrl": "example.org/solar-efficiency",
+      "snippet": {
+        "date": null,
+        "text": {
+          "fragments": [
+            {"text": "A review of single-junction solar cell efficiency limits", "highlights": []},
+            {"text": " and the practical records behind them.", "highlights": []}
+          ]
+        }
+      },
+      "richSnippet": null,
+      "rankingSignals": null,
+      "structuredData": null,
+      "likelyHasAds": false,
+      "likelyHasPaywall": false
+    },
+    {
+      "title": "Best Research-Cell Efficiency Chart | NREL",
+      "url": "https://www.nrel.gov/pv/cell-efficiency.html",
+      "site": "nrel.gov",
+      "domain": "nrel.gov",
+      "prettyUrl": "nrel.gov/pv/cell-efficiency",
+      "snippet": {
+        "date": null,
+        "text": {
+          "fragments": [
+            {"text": "NREL maintains a chart of the highest confirmed conversion efficiencies.", "highlights": []}
+          ]
+        }
+      },
+      "richSnippet": null,
+      "rankingSignals": null,
+      "structuredData": null,
+      "likelyHasAds": false,
+      "likelyHasPaywall": false
+    }
+  ],
+  "numHits": 4210,
+  "searchDurationMs": 12,
+  "hasMoreResults": true
+}

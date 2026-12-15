@@ -13,6 +13,8 @@ classifies an interstitial correctly and stops retrying.
 
 from __future__ import annotations
 
+from pathlib import Path
+
 import pytest
 
 from iralens import challenge
@@ -277,3 +279,68 @@ def test_the_challenge_page_is_never_returned_as_content(serve):
     except VerificationRequiredError:
         return
     pytest.fail("a Turnstile interstitial was returned as if it were content")
+
+
+# --------------------------------------------- main-content awareness (R-3)
+# A marker inside code samples, example markup or a citation is the page
+# *talking about* challenges — the Wikipedia CAPTCHA article, docs with a
+# Turnstile snippet, an RFC about HTTP authentication. None of these may fail
+# a read; a real wall with real machinery still must.
+FIXTURES = Path(__file__).parent / "fixtures" / "challenge"
+
+
+def test_wiki_captcha_article_is_content_not_a_wall():
+    body = (FIXTURES / "wiki_captcha_article.html").read_bytes()
+    verdict = challenge.detect(body)
+    # Example markup (`&lt;div class="g-recaptcha"&gt;`) and quoted phrasing are
+    # documentation. At most a non-confident mention; never a captcha verdict.
+    assert not verdict.confident
+    assert verdict.kind != challenge.KIND_CAPTCHA
+
+
+def test_docs_page_with_widget_code_samples_is_content():
+    body = (FIXTURES / "vercel_docs_page.html").read_bytes()
+    verdict = challenge.detect(body)
+    assert verdict.kind == challenge.KIND_NONE
+    assert not verdict.detected
+
+
+def test_rfc_prose_about_authentication_is_content():
+    """The historical FP: 'authentication required' + 'session' in RFC prose."""
+    path = FIXTURES / "rfc_authentication_excerpt.txt"
+    assert challenge.detect(text=path.read_text()).kind == challenge.KIND_NONE
+    # The static reader feeds extracted text as bytes; same verdict.
+    assert challenge.detect(path.read_bytes()).kind == challenge.KIND_NONE
+
+
+def test_long_block_page_still_blocks_despite_rich_text():
+    """The true positive must survive the richness gate: real challenge
+    machinery (challenge-platform script, Ray ID) decides, whatever the
+    page's text volume."""
+    body = (FIXTURES / "cloudflare_block_long.html").read_bytes()
+    verdict = challenge.detect(body)
+    assert verdict.detected and verdict.confident
+    assert verdict.kind == challenge.KIND_BOT_CHALLENGE
+
+
+def test_citation_link_is_not_hosted_widget_machinery():
+    """An external link to the recaptcha docs is a citation, not a widget."""
+    body = (b"<!DOCTYPE html><html><body><article>"
+            + b"<p>A long article about signup forms and spam prevention that goes "
+            + b"on at some length so the page has substantial content of its own "
+            + b"and is clearly not an interstitial of any kind at all.</p>" * 12
+            + b'<p>See the <a href="https://developers.google.com/recaptcha/docs/guide">'
+            b"guide</a>.</p></article></body></html>")
+    verdict = challenge.detect(body)
+    assert not verdict.confident
+    assert verdict.kind != challenge.KIND_CAPTCHA
+
+
+def test_wiki_article_reads_through_the_pipeline(serve):
+    art = serve((FIXTURES / "wiki_captcha_article.html").read_bytes())
+    assert "CAPTCHA" in art.title
+
+
+def test_rfc_prose_reads_through_the_pipeline(serve):
+    art = serve((FIXTURES / "rfc_authentication_excerpt.txt").read_bytes())
+    assert art.content

@@ -22,7 +22,7 @@
 - Offline score comparison for those two hand-constructed fixtures (not search
   quality): legacy formula and new formula are in the test history; the regression
   assertion tests the ordering, not private score constants.
-- Holdout structural check: `.venv/bin/python benchmark/holdout/evaluate_offline.py`
+- Holdout structural check: `.venv/bin/python benchmarks/holdout/evaluate_offline.py`
   reports 300/300 queries with non-empty token sets; 30 in each category. This is
   not P@5. Live holdout P@5, per-category quality, Wikipedia share and human relevance
   are **NOT MEASURED** (raw benchmark and live web egress unavailable here).

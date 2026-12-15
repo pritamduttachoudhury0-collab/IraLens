@@ -393,6 +393,39 @@ class IraLens:
             out[s.name] = health.to_dict()
         return out
 
+    def providers_status(self) -> Dict[str, Any]:
+        """Provider mesh catalog + quota spend (M1).
+
+        Keys are reported as set/not-set — never their values. Quota spend is
+        local state (`~/.iralens/state/provider-quota.json`); nothing here
+        phones home.
+        """
+        from .search.providers import QuotaTracker, build_default_registry
+        from .search.providers.adapters import build_mesh_backends
+        from .settings import Settings
+
+        settings = Settings.from_config(self.config)
+        registry = build_default_registry(
+            build_mesh_backends(),
+            configured={
+                "brave": bool(settings.brave_api_key.strip()),
+                "tavily": bool(settings.tavily_api_key.strip()),
+                "google-pse": bool(settings.google_pse_api_key.strip()
+                                   and settings.google_pse_cx.strip()),
+                "searxng": bool(settings.searxng_instances),
+            })
+        return {
+            "providers": registry.describe(),
+            "quota": QuotaTracker().snapshot(registry.specs()),
+            "set_keys": {
+                "brave_api_key": bool(settings.brave_api_key.strip()),
+                "tavily_api_key": bool(settings.tavily_api_key.strip()),
+                "google_pse_api_key": bool(settings.google_pse_api_key.strip()),
+                "google_pse_cx": bool(settings.google_pse_cx.strip()),
+            },
+            "hint": "set a key with `iralens configure <key>=<value>`",
+        }
+
     def doctor(self) -> Dict[str, Any]:
         """Unified capability report: engine, PDF tools and every source."""
         from .extract import pdf_capabilities
@@ -401,7 +434,8 @@ class IraLens:
         engine_health = self._engine_handle().health()
         pdf_health = pdf_capabilities(ocr_enabled=Settings.from_config(self.config).pdf_ocr_enabled)
         return {"browser": engine_health, "pdf": pdf_health,
-                "sources": self.source_status()}
+                "sources": self.source_status(),
+                "providers": self.providers_status()}
 
     # ---------------------------------------------------------------- browser
     def navigate(self, url: str, wait_until: str = "load") -> Any:
