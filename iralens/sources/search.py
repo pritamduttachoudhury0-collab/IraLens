@@ -39,6 +39,21 @@ _SEARCH_ENGINE_KEYS = ("duckduckgo", "bing", "wikipedia", "startpage",
                        "crossref", "arxiv", "stackexchange", "github-search", "paid-backup")
 
 
+class SearchArtifactList(list):
+    """One `Artifact` per ranked result, carrying the response it came from.
+
+    `IraLens.search()` keeps returning a plain-looking list (the legacy
+    contract), but the list remembers the `SearchResponse` in `.response` so
+    the CLI can print `outcomes` and `no_results_reason` next to the results
+    — output parity with `search-api` (H-1). An empty answer must never be a
+    bare `[]` with no way to tell *why* it is empty.
+    """
+
+    def __init__(self, artifacts: Any, response: Any = None) -> None:
+        super().__init__(artifacts)
+        self.response = response
+
+
 def _engine_circuits() -> Dict[str, Dict[str, object]]:
     """Per-engine circuit state, or ``{}`` when it cannot be read.
 
@@ -257,7 +272,7 @@ class SearchSource(Source):
                 hint="check engine status with: iralens doctor",
                 detail="; ".join(f"{o.engine}: {o.kind}" for o in response.outcomes),
             )
-        return to_artifacts(response, query)
+        return SearchArtifactList(to_artifacts(response, query), response)
 
     @staticmethod
     def _legacy_engines(preferred: Any, engine: SearchEngine) -> tuple:

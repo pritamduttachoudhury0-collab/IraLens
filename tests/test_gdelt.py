@@ -53,7 +53,7 @@ def test_gdelt_backend_calls_public_api_with_bounded_timeout_and_dates(monkeypat
     monkeypatch.setattr(gdelt_mod.HOST_RATE_LIMITER, "wait", lambda *args: None)
     hits = GdeltBackend().search(
         "agency policy update news",
-        SearchFilters.build(date_from="2026-10-01", date_to="2026-10-19"), 5, Context())
+        SearchFilters.build(date_from="2020-10-01", date_to="2020-10-19"), 5, Context())
 
     query = parse_qs(urlsplit(seen["url"]).query)
     assert urlsplit(seen["url"]).netloc == "api.gdeltproject.org"
@@ -61,8 +61,8 @@ def test_gdelt_backend_calls_public_api_with_bounded_timeout_and_dates(monkeypat
     assert query["format"] == ["json"]
     assert query["query"] == ["agency policy update news"]
     assert query["maxrecords"] == ["30"]
-    assert query["startdatetime"] == ["20261001000000"]
-    assert query["enddatetime"] == ["20261019235959"]
+    assert query["startdatetime"] == ["20201001000000"]
+    assert query["enddatetime"] == ["20201019235959"]
     assert seen["timeout"] <= 8
     assert seen["headers"]["User-Agent"]
     assert len(hits) == 1
@@ -126,11 +126,11 @@ def test_gdelt_explicit_dates_suppress_the_timespan(monkeypatch):
     _patch_gdelt_io(monkeypatch, json.dumps({"articles": []}), seen)
     GdeltBackend().search(
         "latest news on the climate summit",
-        SearchFilters.build(date_from="2026-10-01", date_to="2026-10-19"), 5, Context())
+        SearchFilters.build(date_from="2020-10-01", date_to="2020-10-19"), 5, Context())
     query = parse_qs(urlsplit(seen["url"]).query)
     assert "timespan" not in query
-    assert query["startdatetime"] == ["20261001000000"]
-    assert query["enddatetime"] == ["20261019235959"]
+    assert query["startdatetime"] == ["20201001000000"]
+    assert query["enddatetime"] == ["20201019235959"]
 
 
 def test_gdelt_non_news_query_gets_no_timespan(monkeypatch):

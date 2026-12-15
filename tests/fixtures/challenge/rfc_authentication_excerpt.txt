@@ -1,0 +1,83 @@
+Internet Engineering Task Force                                J. Reschke, Ed.
+Request for Comments: 7235                                         greenbytes
+Category: Standards Track                                      June 2014
+ISSN: 2070-1721
+
+                     Hypertext Transfer Protocol (HTTP/1.1):
+                   Authentication and Proxy Authentication
+
+Abstract
+
+   The Hypertext Transfer Protocol (HTTP) defines a simple challenge-
+   response authentication framework that can be used by a server to
+   challenge a client request and by a client to provide authentication
+   information.  This document defines HTTP/1.1 access authentication,
+   including the relevant header fields and response codes.
+
+1.  Introduction
+
+   HTTP provides a simple challenge-response authentication framework
+   that a server can use to challenge a client request and a client can
+   use to provide authentication information.  It uses a case-insensitive
+   token as a means to identify the authentication scheme, followed by
+   additional information necessary for achieving authentication via that
+   scheme.
+
+   The "401 (Unauthorized)" status code indicates that the request has
+   not been applied because it lacks valid authentication credentials for
+   the target resource.  In this context, authentication is required
+   before the resource can be served; the response carries at least one
+   challenge applicable to the target resource.  Note that this is
+   distinct from an access-control failure: a 401 response means
+   authentication is required, whereas a 403 response means the server
+   understood the request but refuses to authorize it.
+
+   A proxy that wishes to authenticate a client MUST generate a "407
+   (Proxy Authentication Required)" status code.  The 407 response MUST
+   include a Proxy-Authenticate header field containing at least one
+   challenge applicable to the proxy for the requested resource.
+
+2.  Access Authentication Framework
+
+2.1.  Challenge and Response
+
+   An HTTP authentication challenge consists of one or more parameters,
+   each of which is a name=value pair.  A server generates a challenge
+   response whose "WWW-Authenticate" header field contains at least one
+   challenge applicable to the target resource.  A client MAY repeat a
+   request with credentials in an "Authorization" header field; a session
+   that spans multiple requests can reuse the same credentials until the
+   server invalidates them.
+
+   Because the credentials are passed in clear text unless the connection
+   is secured, implementations MUST support TLS for any session where
+   credentials cross an untrusted network.  Existing deployed clients
+   cache credentials for the duration of a user's session and do not
+   re-prompt the user for every request.
+
+2.2.  Protection Space
+
+   The protection space determines the extent over which credentials are
+   applied.  A "realm" is a string assigned by the origin server; the
+   realm and the canonical root URI of the resource define the protection
+   space.  If a prior request has been authorized, the same credentials
+   MAY be reused for all other requests within this protection space,
+   unless the server has explicitly invalidated the session.
+
+3.  Considerations for User Agents
+
+   When a user agent receives a 401 response, it SHOULD prompt the user
+   for credentials within the protection space of the requesting realm.
+   Agents that maintain a credential cache for the duration of a browser
+   session need to decide when to discard entries; discarding too eagerly
+   causes repeated prompts, while retaining stale credentials causes
+   confusing failures after a server-side revocation.
+
+4.  Security Considerations
+
+   The challenge-response framework does not, by itself, provide
+   confidentiality or integrity.  Servers deploying this scheme MUST use
+   TLS to protect the credentials in transit.  Implementations should be
+   aware that a session identifier can be replayed if an attacker can
+   observe the network; per-request nonces are outside the scope of this
+   specification.

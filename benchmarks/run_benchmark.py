@@ -666,7 +666,21 @@ def compute_metrics(*, search: Dict[str, Any], extraction: Dict[str, Any],
     independent = sorted([name for name, value in engine_rates.items()
                           if value >= thresholds["redundancy_min_engine_success_rate"]])
 
+    # Which phases produced observations in THIS invocation. Every verdict
+    # downstream is scoped to its phase: an un-requested phase must report
+    # `not_run` — never a vacuous pass and never a fail (H-5).
+    phases_ran = {
+        "search": bool(queries),
+        "extraction": bool(urls),
+        "redundancy": bool(redundancy.get("engines")),
+        "honesty": bool(honesty.get("checks")),
+        "load": load is not None,
+        "tests": tests is not None,
+        "reference": reference is not None,
+    }
+
     metrics: Dict[str, Any] = {
+        "phases_ran": phases_ran,
         "queries_total": len(queries),
         "availability": rate(queries, "available"),
         "availability_dev": rate(dev, "available"),
@@ -735,88 +749,145 @@ def compute_metrics(*, search: Dict[str, Any], extraction: Dict[str, Any],
 def evaluate(metrics: Dict[str, Any], *, load: Optional[Dict[str, Any]],
              reference: Optional[Dict[str, Any]], tests: Optional[Dict[str, Any]],
              thresholds: Dict[str, Any]) -> List[Dict[str, Any]]:
-    """Every Step-2 threshold, evaluated exactly as written."""
+    """Every Step-2 threshold, evaluated exactly as written (H-5).
+
+    Each verdict is tagged with the phase whose data it needs. A phase that
+    was not requested in this invocation reports `not_run` with a note naming
+    the flag — never a fail (the old engine_redundancy bug) and never a
+    vacuous pass (the old extraction_no_silent_failures bug).
+    """
+    phases_ran = metrics.get("phases_ran") or {}
     verdicts: List[Dict[str, Any]] = []
 
-    def add(name: str, requirement: str, value: Any, ok: Optional[bool], note: str = "") -> None:
+    def add(name: str, requirement: str, value: Any, ok: Optional[bool],
+            note: str = "", phase: str = "search", informational: bool = False) -> None:
+        if ok is not None and not phases_ran.get(phase, True):
+            ok = None
+        status = "not_run" if ok is None else ("pass" if ok else "fail")
+        if ok is None and not phases_ran.get(phase, True):
+            note = (note + "; " if note else "") + \
+                f"{phase} phase not run in this invocation"
         verdicts.append({
             "threshold": name,
             "requirement": requirement,
             "value": value,
             "pass": ok,
-            "status": "not_run" if ok is None else ("pass" if ok else "fail"),
+            "status": status,
             "note": note,
+            "phase": phase,
+            "informational": informational,
         })
 
     availability = metrics["availability"]
     add("availability", f">= {thresholds['availability_min']}",
-        availability, None if availability is None else availability >= thresholds["availability_min"])
+        availability, None if availability is None else availability >= thresholds["availability_min"],
+        "" if availability is not None else "search produced no observations", phase="search")
 
     quality_dev = metrics["quality_dev"]
     quality_heldout = metrics["quality_heldout"]
     gap = metrics["quality_gap_dev_minus_heldout"]
     add("quality_dev", f">= {thresholds['quality_min']}", quality_dev,
-        None if quality_dev is None else quality_dev >= thresholds["quality_min"])
+        None if quality_dev is None else quality_dev >= thresholds["quality_min"],
+        "" if quality_dev is not None else "search produced no observations", phase="search")
     add("quality_heldout", f">= {thresholds['quality_min']}", quality_heldout,
-        None if quality_heldout is None else quality_heldout >= thresholds["quality_min"])
+        None if quality_heldout is None else quality_heldout >= thresholds["quality_min"],
+        "" if quality_heldout is not None else "search produced no observations", phase="search")
     add("quality_heldout_within_5pt_of_dev", f"<= {thresholds['quality_max_heldout_gap']}", gap,
-        None if gap is None else gap <= thresholds["quality_max_heldout_gap"])
+        None if gap is None or quality_dev is None or quality_heldout is None
+        else gap <= thresholds["quality_max_heldout_gap"],
+        "" if gap is not None and quality_dev is not None and quality_heldout is not None
+        else "needs both dev and heldout observations", phase="search")
 
     independent = metrics["independent_engines_at_threshold"]
     add("engine_redundancy", f">= {thresholds['redundancy_min_engines']} engines with solo success "
         f">= {thresholds['redundancy_min_engine_success_rate']}",
-        independent, len(independent) >= thresholds["redundancy_min_engines"],
-        f"per-engine: {metrics['engine_solo_success']}")
+        independent,
+        None if not phases_ran.get("redundancy")
+        else len(independent) >= thresholds["redundancy_min_engines"],
+        f"per-engine: {metrics['engine_solo_success']}", phase="redundancy")
 
     add("search_p50", f"<= {thresholds['search_p50_seconds']}s", metrics["search_p50_latency"],
         None if metrics["search_p50_latency"] is None
-        else metrics["search_p50_latency"] <= thresholds["search_p50_seconds"])
+        else metrics["search_p50_latency"] <= thresholds["search_p50_seconds"], phase="search")
     add("search_p95", f"<= {thresholds['search_p95_seconds']}s", metrics["search_p95_latency"],
         None if metrics["search_p95_latency"] is None
-        else metrics["search_p95_latency"] <= thresholds["search_p95_seconds"])
+        else metrics["search_p95_latency"] <= thresholds["search_p95_seconds"], phase="search")
     add("read_p95", f"<= {thresholds['read_p95_seconds']}s", metrics["read_p95_latency"],
         None if metrics["read_p95_latency"] is None
-        else metrics["read_p95_latency"] <= thresholds["read_p95_seconds"])
+        else metrics["read_p95_latency"] <= thresholds["read_p95_seconds"], phase="extraction")
 
     if load is None:
         add("load", f"< {thresholds['load_max_failure_rate']} failures over "
             f"{thresholds['load_minutes']} min at {thresholds['load_rate_per_minute']}/min "
             f"x{thresholds['load_concurrency']}", "not run", None,
-            "run with --with-load (30 minutes)")
+            "run with --with-load (30 minutes)", phase="load")
     else:
         add("load", f"< {thresholds['load_max_failure_rate']} failures",
             load["failure_rate"], load["failure_rate"] < thresholds["load_max_failure_rate"],
-            f"{load['failures']}/{load['completed']} failed, {load['saturated']} saturated")
+            f"{load['failures']}/{load['completed']} failed, {load['saturated']} saturated",
+            phase="load")
 
     phrase_rate = metrics["extraction_phrase_rate"]
     add("extraction_phrase_rate", f">= {thresholds['extraction_min_phrase_rate']}", phrase_rate,
         None if phrase_rate is None else phrase_rate >= thresholds["extraction_min_phrase_rate"],
-        f"strict over all 100 URLs: {metrics['extraction_strict_rate_all_urls']}")
+        f"strict over all 100 URLs: {metrics['extraction_strict_rate_all_urls']}", phase="extraction")
     add("extraction_no_silent_failures", "0 pages with empty content and no typed error",
-        metrics["extraction_silent_empty"], metrics["extraction_silent_empty"] == 0)
+        metrics["extraction_silent_empty"],
+        None if not phases_ran.get("extraction")
+        else metrics["extraction_silent_empty"] == 0,
+        "" if phases_ran.get("extraction") else "run with --extraction", phase="extraction")
     add("extraction_js_browser_fallback", "every JS-heavy page without static text ends on the browser",
-        metrics["js_heavy_fallback_failures"], metrics["js_heavy_fallback_failures"] == 0,
-        f"{metrics['js_heavy_browser_fallback_used']}/{metrics['js_heavy_urls']} used the browser")
+        metrics["js_heavy_fallback_failures"],
+        None if not phases_ran.get("extraction")
+        else metrics["js_heavy_fallback_failures"] == 0,
+        f"{metrics['js_heavy_browser_fallback_used']}/{metrics['js_heavy_urls']} used the browser",
+        phase="extraction")
     add("extraction_walled_pages_typed", "walled pages answer with text or a typed error",
-        metrics["walled_silent_failures"], metrics["walled_silent_failures"] == 0,
-        f"handled: {metrics['walled_page_handled_rate']}")
+        metrics["walled_silent_failures"],
+        None if not phases_ran.get("extraction")
+        else metrics["walled_silent_failures"] == 0,
+        f"handled: {metrics['walled_page_handled_rate']}", phase="extraction")
 
     honesty_ok = metrics["honesty_all_pass"] and metrics["untyped_failures"] == 0
-    add("honesty", "zero silent failures, D-079 exit codes, SSRF + injection suites green",
+    add("honesty", "zero silent failures and D-079 exit codes in the honesty phase",
         f"untyped={metrics['untyped_failures']}, "
-        f"checks={metrics['honesty_checks_passed'][0]}/{metrics['honesty_checks_passed'][1]}, "
-        f"repo_tests={'not run' if metrics['repo_tests_passed'] is None else metrics['repo_tests_passed']}",
-        honesty_ok if tests is not None else None,
-        "" if tests is not None else "run with --with-tests")
+        f"checks={metrics['honesty_checks_passed'][0]}/{metrics['honesty_checks_passed'][1]}",
+        honesty_ok if phases_ran.get("honesty") else None,
+        "" if phases_ran.get("honesty") else "run with --honesty", phase="honesty")
+    add("repo_tests", "the repository's SSRF / injection / hardening suites pass",
+        "not run" if metrics["repo_tests_passed"] is None else metrics["repo_tests_passed"],
+        None if tests is None else tests["passed"],
+        "" if tests is not None else "run with --with-tests", phase="tests")
 
     if reference is None:
         add("reference_api_overlap", "informational",
-            "not run", None, "set SEARCH_API_REFERENCE_KEY (see benchmarks/README.md)")
+            "not run", None, "set SEARCH_API_REFERENCE_KEY (see benchmarks/README.md)",
+            phase="reference", informational=True)
     else:
         add("reference_api_overlap", "informational", reference.get("domain_overlap_at_5"), True,
-            "reported, not gated")
+            "reported, not gated", phase="reference", informational=True)
     return verdicts
 
+
+def overall_status(verdicts: Sequence[Dict[str, Any]],
+                   phases_ran: Optional[Dict[str, bool]] = None) -> str:
+    """'fail' > 'incomplete' > 'pass' — scoped to the phases that ran (H-5).
+
+    A `not_run` verdict for a phase that was not requested does not drag the
+    invocation to `incomplete`: a partial run reports exactly the phases asked
+    for. A `not_run` verdict for a phase that DID run means data is missing
+    while the phase was requested, so the run is honestly incomplete.
+    Informational verdicts (reference API) never gate the outcome.
+    """
+    if any(v["status"] == "fail" for v in verdicts):
+        return "fail"
+    ran = phases_ran or {}
+    for v in verdicts:
+        if v["status"] != "not_run" or v.get("informational"):
+            continue
+        if ran.get(v.get("phase", ""), False):
+            return "incomplete"
+    return "pass"
 
 # -------------------------------------------------------------------- rendering
 def write_results(out_dir: Path, payload: Dict[str, Any]) -> Path:
@@ -1094,6 +1165,53 @@ def run_self_test(log: Callable[[str], None]) -> int:
         log(f"  self-test[{profile}] availability={metrics['availability']} "
             f"quality_dev={metrics['quality_dev']} extraction={metrics['extraction_phrase_rate']} "
             f"engines={metrics['independent_engines_at_threshold']}")
+    # ---- H-5: a partial run (search only) must report the un-requested
+    # phases as `not_run` — never a fail (the old engine_redundancy bug) and
+    # never a vacuous pass (the old extraction_no_silent_failures bug).
+    system = SyntheticReadSystem("good")
+    partial_sample = ([q for q in queries if q["split"] == "dev"][:12] +
+                      [q for q in queries if q["split"] == "heldout"][:8])
+    search = run_search_phase(system, partial_sample, pace=0.0, max_results=5, log=log)
+    metrics = compute_metrics(search=search,
+                              extraction={"urls": [], "wall_seconds": 0.0},
+                              redundancy={"engines": {}, "solo_saver": {}, "sample_size": 0},
+                              honesty={"checks": [], "cli": None},
+                              load=None, tests=None, reference=None,
+                              thresholds=thresholds)
+    verdicts = evaluate(metrics, load=None, reference=None, tests=None, thresholds=thresholds)
+    statuses = {v["threshold"]: v["status"] for v in verdicts}
+    for name, expected in {
+        "availability": "pass",
+        "quality_dev": "pass",
+        "engine_redundancy": "not_run",
+        "read_p95": "not_run",
+        "load": "not_run",
+        "extraction_phrase_rate": "not_run",
+        "extraction_no_silent_failures": "not_run",
+        "extraction_js_browser_fallback": "not_run",
+        "extraction_walled_pages_typed": "not_run",
+        "honesty": "not_run",
+        "repo_tests": "not_run",
+        "reference_api_overlap": "not_run",
+    }.items():
+        if statuses.get(name) != expected:
+            failures.append(f"[partial] {name}: expected {expected}, got {statuses.get(name)}")
+    partial_overall = overall_status(verdicts, metrics["phases_ran"])
+    if partial_overall != "pass":
+        failures.append(f"[partial] search-only run must be 'pass' for the phases asked for, "
+                        f"got {partial_overall!r}")
+    # the reverse rule: not_run inside a phase that DID run is honest incompleteness
+    if overall_status([{"status": "not_run", "phase": "search", "threshold": "x", "note": ""}],
+                      {"search": True}) != "incomplete":
+        failures.append("[partial] not_run inside a ran phase must be 'incomplete'")
+    if overall_status([{"status": "not_run", "phase": "load", "threshold": "x", "note": "",
+                        "informational": False}], {"load": False}) != "pass":
+        failures.append("[partial] not_run inside an un-requested phase must not gate 'pass'")
+    for v in verdicts:
+        if v["status"] == "not_run" and not v["note"]:
+            failures.append(f"[partial] not_run verdict {v['threshold']} carries no note")
+        if v["status"] == "not_run" and v["pass"] is not None:
+            failures.append(f"[partial] not_run verdict {v['threshold']} has pass={v['pass']}")
     if failures:
         print("SELF-TEST FAILED")
         for failure in failures:
@@ -1242,7 +1360,17 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     verdicts = evaluate(metrics, load=load, reference=reference, tests=tests, thresholds=thresholds)
     failing = [v["threshold"] for v in verdicts if v["status"] == "fail"]
     not_run = [v["threshold"] for v in verdicts if v["status"] == "not_run"]
-    overall = "fail" if failing else ("incomplete" if not_run else "pass")
+    gated_not_run = [v["threshold"] for v in verdicts
+                     if v["status"] == "not_run" and not v.get("informational")]
+    # H-5: overall is scoped to the phases that ran. A not_run verdict for an
+    # un-requested phase is not an incomplete run — it is exactly what was
+    # asked for. not_run for a phase that DID run is honest incompleteness.
+    ran = metrics.get("phases_ran") or {}
+    overall = overall_status(verdicts, ran)
+    # BENCHMARKS.md rows keep their existing "full pass" semantics: every
+    # gated threshold resolved — including load and repo tests — before a row
+    # is appended. Phase-scoped runs never claim a row.
+    row_eligible = overall == "pass" and not gated_not_run
 
     payload = {
         "meta": {
@@ -1276,11 +1404,16 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     if payload["meta"]["freeze"]["changed_since_freeze"]:
         print("WARNING: frozen files changed since FREEZE.sha256: "
               + ", ".join(payload["meta"]["freeze"]["changed_since_freeze"]))
-    if overall == "pass" and not args.no_benchmarks_md:
+    if row_eligible and not args.no_benchmarks_md:
         append_benchmarks_md(payload, log)
     elif overall != "pass":
         print(f"overall: {overall.upper()} (failing: {', '.join(failing) or '-'}; "
               f"not run: {', '.join(not_run) or '-'}) — no row appended to BENCHMARKS.md")
+    elif gated_not_run:
+        print(f"overall: PASS for the phases requested "
+              f"({', '.join(sorted(p for p, v in ran.items() if v)) or '-'}); "
+              f"not requested this run: {', '.join(gated_not_run)} — "
+              "phase-scoped pass, no row appended to BENCHMARKS.md")
     return 0 if overall == "pass" else 1
 
 

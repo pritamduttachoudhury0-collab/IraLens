@@ -27,6 +27,11 @@ redundancy (each engine alone on a sampled query set), honesty (exit codes,
 typed errors, SSRF refusal), and the repository's SSRF/content-guard suites.
 `--with-load` adds the 30-minute load test (10 queries/min, 5 concurrent) —
 without it, the load threshold is reported as `not_run`, never as a pass.
+Every threshold is scoped to its phase (H-5): a phase not requested in this
+invocation reports `not_run` with the flag that runs it — never a fail and
+never a vacuous pass — and a phase-scoped run passes or fails only the
+phases it actually ran. A `BENCHMARKS.md` row is appended only when every
+gated threshold resolved, so phase-scoped runs never claim a row.
 
 Useful flags:
 

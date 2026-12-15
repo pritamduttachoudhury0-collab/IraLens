@@ -343,7 +343,7 @@ covered by the test suite.
 - `README.md` and `docs/getting-started.md`: how to enable stealth, install
   the optional `iralens[stealth]` TLS backend, and configure a solver with
   the operator's own credentials.
-- `BROWSER_RESILIENCE_IMPLEMENTATION_REPORT.md`: implementation report
+- `docs/reports/BROWSER_RESILIENCE_IMPLEMENTATION_REPORT.md`: implementation report
   separating verified facts from inferred conclusions and untested
   assumptions; `docs/OBSCURA_UPGRADE_REPORT.md` records the upstream audit.
 

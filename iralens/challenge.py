@@ -30,6 +30,7 @@ CAPTCHA or verification resource.
 
 from __future__ import annotations
 
+import html as _html
 import re
 from dataclasses import dataclass
 from typing import Dict, Optional, Tuple
@@ -182,6 +183,42 @@ _PROVIDER_FINGERPRINTS: Tuple[Tuple[str, str], ...] = (
     ("x-amzn-waf", "aws-waf"),
 )
 
+#: Provider *identifiers*: cookie/script/header names that ordinary prose
+#: never contains. Their presence is infrastructure evidence anywhere.
+_STRONG_MARKERS: Tuple[Tuple[str, str], ...] = (
+    ("cf_chl_opt", "cloudflare"),
+    ("cdn-cgi/challenge-platform", "cloudflare"),
+    ("cdn-cgi/", "cloudflare"),
+    ("cf-ray", "cloudflare"),
+    ("_cfuvid", "cloudflare"),
+    ("_incapsula_resource", "imperva"),
+    ("_pxhd", "perimeterx"),
+    ("_px3", "perimeterx"),
+    ("x-kpsdk", "kasada"),
+    ("sucuri_cloudproxy", "sucuri"),
+    ("token.awswaf.com", "aws-waf"),
+    ("x-amzn-waf", "aws-waf"),
+    ("x-sucuri-id", "sucuri"),
+    ("x-datadome", "datadome"),
+    ("x-px-", "perimeterx"),
+)
+
+#: Provider *brand names*: prose says "Cloudflare" when it talks about
+#: Cloudflare, so a brand name corroborates only from headers or a thin page —
+#: never from the running text of a substantial article.
+_BRAND_MARKERS: Tuple[Tuple[str, str], ...] = (
+    ("cloudflare", "cloudflare"),
+    ("datadome", "datadome"),
+    ("akamai", "akamai"),
+    ("reference #", "akamai"),
+    ("imperva", "imperva"),
+    ("incapsula", "imperva"),
+    ("perimeterx", "perimeterx"),
+    ("kasada", "kasada"),
+    ("sucuri", "sucuri"),
+    ("awswaf", "aws-waf"),
+)
+
 _AUTH_PHRASES: Tuple[str, ...] = (
     "sign in to continue",
     "log in to continue",
@@ -221,6 +258,88 @@ def _match_any(sample: str, needles: Tuple[str, ...]) -> str:
     return ""
 
 
+# ------------------------------------------------------------- page context
+#: Substantial main content: a widget on an otherwise readable page does not
+#: make the page a challenge. Same threshold as the browser tier's
+#: ``CHALLENGE_PAGE_MAX_TEXT`` (iralens._internal.browser_engine.runtime).
+_MAIN_CONTENT_MIN_CHARS = 1000
+
+#: Documentation contexts: code samples, example markup, comments. A marker
+#: inside one of these is the page *talking about* challenges — the Wikipedia
+#: CAPTCHA article, a docs page with a Turnstile snippet — not serving one.
+_DOC_REGION_RE = re.compile(
+    r"<pre\b[^>]*>.*?</pre>"
+    r"|<code\b[^>]*>.*?</code>"
+    r"|<samp\b[^>]*>.*?</samp>"
+    r"|<kbd\b[^>]*>.*?</kbd>"
+    r"|<tt\b[^>]*>.*?</tt>"
+    r"|<var\b[^>]*>.*?</var>"
+    r"|<!--.*?-->"
+    r"|&lt;[a-zA-Z/][^&]{0,400}?&gt;",
+    re.DOTALL,
+)
+
+#: Markdown/extracted-text code spans (the browser path feeds markdown).
+_MD_CODE_RE = re.compile(r"```.*?```|`[^`\n]+`", re.DOTALL)
+
+#: Anchor tags lose their attributes: an external link to
+#: ``developers.google.com/recaptcha`` is a citation, not a widget loading.
+_ANCHOR_TAG_RE = re.compile(r"<a\b[^>]*>")
+
+#: Resource loads and inline challenge state: scripts (with bodies), and
+#: link/iframe/object/embed tags that *load* something. Canonical/alternate
+#: links are metadata, not loads.
+_SCRIPT_REGION_RE = re.compile(r"<\s*script\b[^>]*>.*?</\s*script\s*>", re.DOTALL)
+_LOAD_TAG_RE = re.compile(
+    r"<\s*(?:link|iframe|object|embed)\b(?![^>]*rel\s*=\s*[\"'](?:canonical|alternate))[^>]*>"
+)
+
+#: Widget-container attributes on real markup (``class="g-recaptcha"``,
+#: ``data-sitekey=...``, ``id="px-captcha"``).
+_ATTR_RE = re.compile(r"(?:class|id|data-[\w-]+)\s*=\s*(?:\"[^\"]*\"|'[^']*')")
+
+#: Script/style contents stripped before counting visible text.
+_STYLE_REGION_RE = re.compile(r"<\s*(?:script|style)\b[^>]*>.*?</\s*(?:script|style)\s*>",
+                              re.DOTALL)
+_TAG_RE = re.compile(r"<[^>]+>")
+
+_HTML_RE = re.compile(r"<(?:!doctype|html|head|body|script|div|form|article)\b")
+
+#: A login affordance: the page offers a way to authenticate (an href/action
+#: pointing at a login endpoint, or a markdown link to one). RFC prose about
+#: authentication has none of these — that is what separates a wall from a
+#: document about walls.
+_LOGIN_AFFORDANCE_RE = re.compile(
+    r"(?:href|src|action)\s*=\s*[\"'][^\"']*(?:login|signin)"
+    r"|\]\([^)]*(?:login|signin)"
+    r"|(?:login|signin)\.(?:html|php|aspx|do)\b"
+)
+
+
+def _visible_text(html: str) -> str:
+    """Visible prose of an HTML sample: tags/scripts stripped, entities read."""
+    text = _STYLE_REGION_RE.sub(" ", html)
+    text = _TAG_RE.sub(" ", text)
+    text = _html.unescape(text)
+    return re.sub(r"\s+", " ", text)
+
+
+def _provider_signal(live: str, header_blob: str, *, rich: bool) -> Tuple[str, bool]:
+    """``(provider, hard)`` — infrastructure evidence, not prose mentions.
+
+    Strong identifiers (cookie/script/header names) count anywhere. Brand
+    names count only from headers or thin pages: an article that *mentions*
+    Cloudflare is not behind Cloudflare's wall.
+    """
+    for needle, name in _STRONG_MARKERS:
+        if needle in live or needle in header_blob:
+            return name, True
+    for needle, name in _BRAND_MARKERS:
+        if needle in header_blob or (needle in live and not rich):
+            return name, True
+    return "", False
+
+
 def detect(body: Optional[bytes] = None, *, text: Optional[str] = None,
            http_status: Optional[int] = None,
            headers: Optional[Dict[str, object]] = None) -> ChallengeVerdict:
@@ -230,70 +349,104 @@ def detect(body: Optional[bytes] = None, *, text: Optional[str] = None,
     extracted/markdown text (browser path). Supply whichever you have — the
     rendered-text form matters because a challenge page that renders
     successfully must still not be mistaken for content.
+
+    Markers are read *with the page's main content in mind* (R-3): a marker
+    inside code samples, example markup, or a citation link is the page
+    talking about challenges — the Wikipedia CAPTCHA article, docs that show
+    a Turnstile snippet, an RFC about HTTP authentication — not a wall. What
+    decides is what the page *hosts*: widget containers, resource loads and
+    inline challenge state, or weak phrasing on a page with no substantial
+    content. This mirrors the browser tier's rule that a widget on an
+    otherwise readable page never blocks the read.
     """
-    sample = _sample(body) if body is not None else _text_sample(text or "")
-    if not sample.strip():
+    if body is not None:
+        raw = (body or b"")[:_SCAN_BYTES].decode("utf-8", errors="ignore").casefold()
+    else:
+        raw = (text or "")[:_SCAN_BYTES].casefold()
+    if not raw.strip():
         return ChallengeVerdict(http_status=http_status)
 
     header_blob = " ".join(
         f"{k} {v}" for k, v in (headers or {}).items()
     ).casefold()
 
-    # 1. A real CAPTCHA widget. This is an identifier, so it is decisive.
+    # Contexts: what the page hosts vs. what it merely says. Documentation
+    # regions and markdown code spans are excised from both; anchor
+    # attributes (external links) are excised from the hosting context.
+    no_doc = _MD_CODE_RE.sub(" ", _DOC_REGION_RE.sub(" ", raw))
+    if _HTML_RE.search(raw):
+        live = _ANCHOR_TAG_RE.sub("<a>", no_doc)
+        prose = _visible_text(no_doc)
+        machinery = " ".join(
+            m.group(0) for m in _SCRIPT_REGION_RE.finditer(live)
+        ) + " " + " ".join(m.group(0) for m in _LOAD_TAG_RE.finditer(live)) \
+          + " " + " ".join(m.group(0) for m in _ATTR_RE.finditer(live))
+    else:
+        live = no_doc
+        prose = re.sub(r"\s+", " ", no_doc)
+        machinery = ""
+    rich = len(prose) >= _MAIN_CONTENT_MIN_CHARS
+
+    # 1. A real CAPTCHA widget: decisive when the page hosts it (widget
+    #    container, resource load) or when a thin page carries the marker.
+    #    A marker merely mentioned by a substantial page is documentation.
     for marker, provider in _CAPTCHA_MARKERS:
-        if marker in sample:
+        if marker in machinery or (marker in live and not rich):
             return ChallengeVerdict(kind=KIND_CAPTCHA, provider=provider,
                                     marker=marker, http_status=http_status,
                                     confident=True, challenge=True)
 
-    # 2. A provider's own challenge script. Also decisive, and reported as a
-    #    bot challenge rather than a captcha because there is no widget here.
+    # 2. A provider's own challenge script / inline challenge state. Same
+    #    rule, reported as a bot challenge (there is no widget to clear).
     for marker, provider in _CHALLENGE_MARKERS:
-        if marker in sample:
+        if marker in machinery or (marker in live and not rich):
             return ChallengeVerdict(kind=KIND_BOT_CHALLENGE, provider=provider,
                                     marker=marker, http_status=http_status,
                                     confident=True, challenge=True)
 
-    # 3. Bot-check interstitial. Phrasing alone is weak; require a second,
-    #    independent signal: a provider fingerprint, a reference id, or a
-    #    status code that means refusal.
-    phrase = _match_any(sample, _BOT_PHRASES)
+    soft: Optional[ChallengeVerdict] = None
+
+    # 3. Bot-check interstitial phrasing in visible prose. Weak alone: it
+    #    needs a hard second signal — refusing status, reference id, or
+    #    provider infrastructure. A brand name in prose is not one.
+    phrase = _match_any(prose, _BOT_PHRASES)
     if phrase:
-        provider = ""
-        for needle, name in _PROVIDER_FINGERPRINTS:
-            if needle in sample or needle in header_blob:
-                provider = name
-                break
-        corroborated = bool(provider) or bool(_REF_ID_RE.search(sample)) or \
-            http_status in (403, 429, 503)
-        return ChallengeVerdict(kind=KIND_BOT_CHALLENGE, provider=provider,
+        provider, hard = _provider_signal(live, header_blob, rich=rich)
+        hard = hard or bool(_REF_ID_RE.search(live)) or http_status in (403, 429, 503)
+        if hard:
+            return ChallengeVerdict(kind=KIND_BOT_CHALLENGE, provider=provider,
+                                    marker=phrase, http_status=http_status,
+                                    confident=True, challenge=True)
+        soft = ChallengeVerdict(kind=KIND_BOT_CHALLENGE, provider=provider,
                                 marker=phrase, http_status=http_status,
-                                confident=corroborated, challenge=True)
+                                confident=False, challenge=True)
 
-    # 4. Authentication wall.
-    auth = _match_any(sample, _AUTH_PHRASES)
-    if auth and (http_status == 401 or "login" in sample or "signin" in sample
-                 or "session" in sample):
-        return ChallengeVerdict(kind=KIND_AUTH_REQUIRED, marker=auth,
-                                http_status=http_status, confident=True,
-                                challenge=True)
+    # 4. Authentication wall. The page must *offer* authentication (401, or
+    #    a login affordance) — an RFC that merely discusses authentication
+    #    has neither, and is content.
+    auth = _match_any(prose, _AUTH_PHRASES)
+    # The affordance check reads `no_doc` (anchor hrefs intact): `href="/login"`
+    # is how a page offers authentication — while `live` drops anchor attrs so
+    # a citation link cannot masquerade as hosted challenge machinery.
+    if auth and (http_status == 401 or _LOGIN_AFFORDANCE_RE.search(no_doc)):
+        verdict = ChallengeVerdict(kind=KIND_AUTH_REQUIRED, marker=auth,
+                                   http_status=http_status,
+                                   confident=(http_status == 401 or not rich),
+                                   challenge=True)
+        return verdict if verdict.confident else (soft or verdict)
 
-    # 5. Access denied. Only with a refusing status or a provider reference,
+    # 5. Access denied. Only with a refusing status or provider/ref evidence,
     #    so an article that merely quotes "access denied" is not misread.
-    denied = _match_any(sample, _DENIED_PHRASES)
-    if denied and (http_status in (401, 403) or bool(_REF_ID_RE.search(sample))
-                   or any(n in sample or n in header_blob
-                          for n, _ in _PROVIDER_FINGERPRINTS)):
-        provider = ""
-        for needle, name in _PROVIDER_FINGERPRINTS:
-            if needle in sample or needle in header_blob:
-                provider = name
-                break
-        return ChallengeVerdict(kind=KIND_ACCESS_DENIED, provider=provider,
-                                marker=denied, http_status=http_status,
-                                confident=True, challenge=True)
+    denied = _match_any(prose, _DENIED_PHRASES)
+    if denied:
+        provider, hard = _provider_signal(live, header_blob, rich=rich)
+        hard = hard or bool(_REF_ID_RE.search(live)) or http_status in (401, 403)
+        if hard:
+            return ChallengeVerdict(kind=KIND_ACCESS_DENIED, provider=provider,
+                                    marker=denied, http_status=http_status,
+                                    confident=True, challenge=True)
 
-    return ChallengeVerdict(http_status=http_status)
+    return soft or ChallengeVerdict(http_status=http_status)
 
 
 #: Status codes that mean "a human or different credentials are needed", not

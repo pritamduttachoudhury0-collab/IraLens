@@ -5,7 +5,7 @@ Baseline (this machine, restricted egress, 2026-10-17):
 - `.venv/bin/python -m pytest -q` → **442 passed, 14 skipped, 0 failed** (matches README).
 - Debug dump: `iralens/search/debug.py::debug_dump(question, hits)` returns per-result
   relevance/authority/freshness factors, engine, best rank, flags — no weights changed.
-- Holdout frozen before tuning: `benchmark/holdout/queries_holdout.jsonl`
+- Holdout frozen before tuning: `benchmarks/holdout/queries_holdout.jsonl`
   sha256 `2c96ebe8ba65b3a53278b7f9e4b411da08a972e8412ffb037ada595d28306aa5` (300 queries,
   30/category) + `extraction_pages.jsonl` (100 pages). No overlap with repo `benchmarks/queries.json`.
 - Reproduction tests: `tests/regression/test_benchmark_failures.py` — deterministic

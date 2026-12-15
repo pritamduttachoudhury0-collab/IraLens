@@ -1,0 +1,53 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <title>Bot Protection | Vercel Docs</title>
+  <meta name="description" content="Learn how to configure bot protection and challenge widgets on your Vercel project." />
+</head>
+<body>
+  <nav>
+    <a href="/docs">Docs</a>
+    <a href="/docs/security">Security</a>
+    <a href="/docs/security/bot-protection">Bot Protection</a>
+  </nav>
+  <main>
+    <h1>Bot Protection</h1>
+    <p>Vercel's WAF can challenge suspicious traffic before it reaches your application. When a
+    request is challenged, the visitor's browser must complete an interactive check — for example
+    Cloudflare Turnstile or hCaptcha — before the response is served. This page explains how to
+    enable managed rules, how to add a challenge widget to a custom login form, and how to read
+    the resulting security headers in your middleware.</p>
+    <p>Managed rules run at the edge and cover common abuse patterns: credential stuffing against
+    your sign-in endpoint, scraping of pricing pages, and volumetric probing of API routes. Each
+    rule can be set to log, block, or challenge. Challenge actions render a widget page whose
+    markup follows the provider's documented pattern — the snippet below shows how a Turnstile
+    widget is embedded in a form; it is sample markup from this guide, not live widget code:</p>
+    <pre class="shiki"><code>&lt;script src="https://challenges.cloudflare.com/turnstile/v0/api.js" async defer&gt;&lt;/script&gt;
+&lt;form action="/login" method="POST"&gt;
+  &lt;div class="cf-turnstile" data-sitekey="0x4AAAAAAA"&gt;&lt;/div&gt;
+  &lt;button type="submit"&gt;Sign in&lt;/button&gt;
+&lt;/form&gt;</code></pre>
+    <p>The <code>cf-turnstile</code> container element is populated by the provider's script at
+    load time; on success a token is injected into a hidden input and your route validates it
+    server-side. For hCaptcha the equivalent container is <code>h-captcha</code> with a
+    <code>data-sitekey</code> attribute, and the verification endpoint is the provider's site
+    verify API. Turnstile tokens expire quickly, so verify them immediately after the form POST
+    rather than queueing them for later batch processing.</p>
+    <h2>Configuration</h2>
+    <p>Enable bot protection for a project from the dashboard under Settings → Security, or with
+    the CLI:</p>
+    <pre class="shiki"><code>vercel project add my-project
+vercel waf --action=challenge --path=/api/*</code></pre>
+    <p>Challenges apply only to requests matched by the rule; static assets and successful
+    prefetches from the same browser session are not re-checked. When you deploy behind a custom
+    domain, confirm that the challenge page's asset URLs resolve for that domain — enterprise
+    firewalls that filter JavaScript CDNs can break the widget for your users.</p>
+    <h2>Observability</h2>
+    <p>Every challenged request appears in the firewall log with the matched rule identifier and
+    the outcome (passed, failed, or timed out). Export these events to your analytics provider to
+    tune thresholds: a sudden rise in challenges on a documentation page usually signals a crawler
+    change, not an attack, and you should adjust the rule rather than block the crawler outright.
+    Analytics for the challenge page itself are excluded from your page-view metrics.</p>
+  </main>
+</body>
+</html>

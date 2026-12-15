@@ -1,0 +1,209 @@
+{
+  "_about": "Single source of truth for the README 'Measured results' table. Edit this file (with date + evidence), then run `python scripts/gen_measured_table.py` to regenerate README.md between the measured:begin/end markers. CI runs `--check`. Never hand-type numbers into README.md.",
+  "rows": [
+    {
+      "what": "Offline + local-fixture test suite (Python 3.11)",
+      "result": "**1120 passed, 15 skipped, 0 failed** (includes local V8 browser integration tests; skipped tests require live network or the local V8 engine; coverage 76%, the CI ratchet floor)",
+      "date": "2026-12-15",
+      "evidence": "`pytest -q --cov=iralens`"
+    },
+    {
+      "what": "Recent news, frozen 25-query live set (current code, audit runner)",
+      "result": "**4/25 genuine** — 25/25 fresh, so relevance is the failing dimension, never freshness; no row claims the old 20/20",
+      "date": "2026-12-14",
+      "evidence": "`python benchmarks/run_recent_news.py`"
+    },
+    {
+      "what": "Offline + local-fixture test suite (Python 3.11, pre-M0 baseline)",
+      "result": "**843 passed, 14 skipped, 0 failed**",
+      "date": "2026-10-19",
+      "evidence": "`tests/` · [error register](docs/audit/ERROR_REGISTER.md)"
+    },
+    {
+      "what": "Offline + local-fixture test suite (Python 3.11, pre-0.3.1 baseline)",
+      "result": "**644 passed, 14 skipped, 0 failed**",
+      "date": "2026-10-18",
+      "evidence": "`tests/` (recorded before the 0.3.1 remediation)"
+    },
+    {
+      "what": "0.3.1 remediation regression suite (F-01…F-08: 6 new modules, 8 HTML fixtures, 110 tests)",
+      "result": "**110 passed, 0 failed, 0 skipped** — all offline and deterministic",
+      "date": "2026-10-18",
+      "evidence": "`tests/test_extraction_main_content.py` · `test_launcher_immutability.py` · `test_executable_discovery.py` · `test_health_reporting.py` · `test_docs_runtime_agreement.py` · `test_search_date_provenance.py`"
+    },
+    {
+      "what": "Retrieval-trust regression suite (IraPulse gaps F-02, F-03, F-05, F-08, F-09: degradation reporting, relevance gating, answer-passage snippets, health circuits, conflict surfacing)",
+      "result": "**36 passed, 0 failed, 0 skipped** — all offline and deterministic",
+      "date": "2026-10-18",
+      "evidence": "`tests/test_retrieval_quality_fixes.py`"
+    },
+    {
+      "what": "Audit acceptance suite (17 offline checks, inverted so each asserts the defect is gone)",
+      "result": "**17/17**",
+      "date": "2026-10-19",
+      "evidence": "`python benchmarks/acceptance_17.py`"
+    },
+    {
+      "what": "Scraping test (read/extract probes: budget, main content, JS shell, script leakage, typed 429, block classification, cache provenance, concurrent saves, typed refusal)",
+      "result": "**12/12**",
+      "date": "2026-10-19",
+      "evidence": "`python benchmarks/run_scraping.py`"
+    },
+    {
+      "what": "Frozen 3,000-query corpus through the engine (offline pipeline)",
+      "result": "**14,262/14,262 clean**; the same corpus re-scored from the audit's own captured baseline run shows 8,435 code-caused and 5,223 external failures out of 31,264 checks, every code-caused family now fixed",
+      "date": "2026-10-19",
+      "evidence": "`python benchmarks/run_audit3000.py --offline-pipeline` · `--replay`"
+    },
+    {
+      "what": "Projected 3,000-query score, each number traced to the fix that produces it",
+      "result": "**3,000/3,000** with no code-caused failure; **2,955/3,000** with no defect at all; **1,637/3,000** under the strictest reading — a projection, not a measurement",
+      "date": "2026-10-18",
+      "evidence": "`python benchmarks/project_score.py`"
+    },
+    {
+      "what": "Retrieval quality against **live providers**, results read by hand",
+      "result": "the `focus` query form returns **7/7** on-target for the nginx question where the loose engine returns **0/10** for the full question; the coverage metric agrees with the human labels in **10/10** captures (6/10 before the fix)",
+      "date": "2026-10-18",
+      "evidence": "`python benchmarks/ab_query_forms.py`"
+    },
+    {
+      "what": "Subject/request split, scored against the corpus's own recorded topics",
+      "result": "**2,622 / 2,950 = 88.88%** recovered exactly; the request lexicon scores **89.15%** on a held-out half",
+      "date": "2026-10-18",
+      "evidence": "`python benchmarks/measure_focus_split.py` · `derive_request_markers.py`"
+    },
+    {
+      "what": "A query that names a page is **read**, not searched for",
+      "result": "the 9 of the corpus's 130 URL queries the sandbox can reach go from coverage `low` to `good` in **9/9** cases; the rest need egress the sandbox does not have",
+      "date": "2026-10-18",
+      "evidence": "`python benchmarks/measure_shape_ranking.py` · [error register](docs/audit/ERROR_REGISTER.md) (E-39)"
+    },
+    {
+      "what": "The request shape's **kind of source** is honoured in the ranking",
+      "result": "the top result changes in 32 of the 1,250 questions that ask for a kind of source — 5 of those changes for the better, 3 for the worse",
+      "date": "2026-10-18",
+      "evidence": "`python benchmarks/measure_shape_ranking.py --sweep`"
+    },
+    {
+      "what": "Lint (`ruff --select E9,F,B`) + types (`mypy`)",
+      "result": "clean; 92 source files typed",
+      "date": "2026-10-19",
+      "evidence": "`ruff check --select E9,F,B .` · `mypy iralens`"
+    },
+    {
+      "what": "Local browser performance/memory (10 browser opens: 5 static + 5 JS fixtures)",
+      "result": "0.343 s total (0.034 s/open); 136.9 MB sampled process-tree RSS; baseline 0.3.1 measured 0.328 s and 136.5 MB under the same fixture, so no material regression was observed",
+      "date": "2026-10-19",
+      "evidence": "local `ThreadingHTTPServer` fixture; see [0.3.5 release report](docs/RELEASE_0.3.5_REPORT.md)"
+    },
+    {
+      "what": "Lint (`ruff --select E9,F,B`) + types (`mypy`), pre-search additions",
+      "result": "clean; 83 source files typed",
+      "date": "2026-10-18",
+      "evidence": "[error register](docs/audit/ERROR_REGISTER.md)"
+    },
+    {
+      "what": "Lint (`ruff --select E9,F,B`) + types (`mypy`), 0.3.1",
+      "result": "**clean; 83 source files typed**",
+      "date": "2026-10-18",
+      "evidence": "`ruff check --select E9,F,B .` · `mypy iralens`"
+    },
+    {
+      "what": "Evidence-driven search improvement (D1–D8)",
+      "result": "Ranking/intent, script handling, degradation, date provenance and security regressions covered offline; live quality P@5, 100-page real extraction and live engine resilience **NOT MEASURED** in restricted egress",
+      "date": "2026-10-17",
+      "evidence": "[final report](docs/improvements/FINAL_REPORT.md) · frozen 300-query holdout in `benchmarks/holdout/`"
+    },
+    {
+      "what": "Live 3,000-query run (frozen corpus, live engines)",
+      "result": "**NOT MEASURED** — the verification environment reaches only package indexes and GitHub, so the provider-side captchas and throttles could not be exercised; the runner reports `not_run` with the reason",
+      "date": "—",
+      "evidence": "`python benchmarks/run_audit3000.py --live`"
+    },
+    {
+      "what": "Lint (`ruff --select E9,F,B`) + types (`mypy`)",
+      "result": "clean; 74 source files typed",
+      "date": "2026-10-17",
+      "evidence": "[final verification](docs/audits/final-verification.md)"
+    },
+    {
+      "what": "Full suite on an open network",
+      "result": "**416 passed, 0 failed**; DuckDuckGo 15/15 and Bing 15/15 independent live queries",
+      "date": "2026-10-14",
+      "evidence": "[audit](docs/audits/paid-search-replacement-audit-2026-10-14.md)"
+    },
+    {
+      "what": "Search quality (100-query audit slice)",
+      "result": "exact-site top-3 **24/25**; facts top-10 **25/25**; recent news **20/20**",
+      "date": "2026-10-14",
+      "evidence": "[audit](docs/audits/paid-search-replacement-audit-2026-10-14.md)"
+    },
+    {
+      "what": "Research accuracy (12 questions)",
+      "result": "**12/12** correct answer present; **0 invented citations**",
+      "date": "2026-10-14",
+      "evidence": "[audit](docs/audits/paid-search-replacement-audit-2026-10-14.md)"
+    },
+    {
+      "what": "Page reading (60-page audit, pre-repair code)",
+      "result": "**33/60 (55%)** — measured before the reading repairs; the repair set is regression-tested, the live re-run is not yet verified",
+      "date": "2026-10-14",
+      "evidence": "[audit](docs/audits/paid-search-replacement-audit-2026-10-14.md) · [triage](docs/audits/page-read-triage-2026-10-14.md)"
+    },
+    {
+      "what": "Load (pre-repair code)",
+      "result": "median 1.44 s; 20-way burst p95 18.8 s — **failed** the <6 s target, which is why the concurrency rework exists",
+      "date": "2026-10-14",
+      "evidence": "[audit](docs/audits/paid-search-replacement-audit-2026-10-14.md)"
+    },
+    {
+      "what": "Ranking scorer (synthetic 20-case set)",
+      "result": "Historical 2026-10-09 run: MRR 0.875 → 0.975; after 2026-10-17 evidence-driven changes: MRR **0.925**, nDCG@5 **0.945** vs legacy 0.875 / 0.908. Synthetic only, not live search quality.",
+      "date": "2026-10-17",
+      "evidence": "`tests/test_ranking_benchmark.py` · [final report](docs/improvements/FINAL_REPORT.md)"
+    },
+    {
+      "what": "Keyless vs paid-key paired search quality (313 paired queries, live)",
+      "result": "**79.5% (249/313)** keyless replacement — 10.5 points below the 90% target; reported, not rounded up",
+      "date": "2026-12-14",
+      "evidence": "`python benchmarks/reference_api.py` · [benchmark definition](BENCHMARKS.md)"
+    },
+    {
+      "what": "Frozen acceptance benchmark (200 queries / 100 URLs, 3 consecutive passes)",
+      "result": "not yet verified — awaits an open-network run",
+      "date": "—",
+      "evidence": "[BENCHMARKS.md](BENCHMARKS.md)"
+    },
+    {
+      "what": "Paid-provider parity",
+      "result": "not yet verified — no provider key has been supplied",
+      "date": "—",
+      "evidence": "[benchmarks/README.md](benchmarks/README.md)"
+    },
+    {
+      "what": "Keyless paid-key replacement on the frozen 200-query gold set",
+      "result": "**NOT MEASURED** — the `free_replacement_rate` counts only gold top-5 hits without a paid-backup attempt; the 90% target is not claimed",
+      "date": "—",
+      "evidence": "`python benchmarks/run_benchmark.py --search --no-benchmarks-md --network home` · [benchmark definition](BENCHMARKS.md)"
+    },
+    {
+      "what": "GitHub public REST adapter (read-only smoke)",
+      "result": "SciPy latest-release query returned **6** public release hits; a transport smoke only, not a relevance score",
+      "date": "2026-10-19",
+      "evidence": "`site:github.com/scipy/scipy latest release` · `iralens/search/engines/github.py`"
+    },
+    {
+      "what": "Docker / Compose stack",
+      "result": "not yet verified on a live host",
+      "date": "—",
+      "evidence": "[docs/deployment.md](docs/deployment.md)"
+    },
+    {
+      "what": "Seven-day daily-watch record",
+      "result": "accumulating — the canary runs daily; no multi-day claim yet",
+      "date": "—",
+      "evidence": "[scripts/daily_watch.py](scripts/daily_watch.py)"
+    }
+  ]
+}

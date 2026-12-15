@@ -1,0 +1,52 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <title>CAPTCHA - Wikipedia</title>
+  <meta name="description" content="A CAPTCHA is a type of challenge-response test used in computing to determine whether the user is human." />
+  <link rel="canonical" href="https://en.wikipedia.org/wiki/CAPTCHA" />
+</head>
+<body>
+  <div id="content">
+    <h1>CAPTCHA</h1>
+    <table class="infobox">
+      <tr><th>Acronym for</th><td>Completely Automated Public Turing test to tell Computers and Humans Apart</td></tr>
+    </table>
+    <p>A <b>CAPTCHA</b> (<i>Completely Automated Public Turing test to tell Computers and Humans Apart</i>)
+    is a type of challenge-response test used in computing to determine whether the user is human.
+    The term was coined in 2000 by Luis von Ahn, Manuel Blum, Nicholas Hopper and John Langford.
+    The most common type of CAPTCHA requires the user to transcribe distorted text, but tasks such
+    as identifying images or selecting objects have also been used.</p>
+    <p>The test is designed so that a human can solve it reliably, but a computer cannot — solving
+    one is meant to prove that the visitor is not a robot. Modern systems such as reCAPTCHA and
+    hCaptcha often present an invisible risk analysis instead of a visible puzzle, asking the
+    visitor to click a checkbox that reads <i>I am not a robot</i>, or presenting an image grid
+    with the instruction to select every square containing a traffic light. Users who fail the
+    test are asked to prove you are not a robot again with a different puzzle.</p>
+    <p>In a typical integration the widget is embedded in a form with a container element and a
+    provider script; the markup below shows the pattern (this is documentation, not live markup):</p>
+    <pre>
+&lt;div class="g-recaptcha" data-sitekey="6LeIxAcTAAAAAJcZVRqyHh71UMIEGNQ_MXjiZKhI"&gt;&lt;/div&gt;
+&lt;script src="https://www.google.com/recaptcha/api.js" async defer&gt;&lt;/script&gt;
+    </pre>
+    <p>Providers include Google's <code>reCAPTCHA</code> (whose widget class is
+    <code>g-recaptcha</code>), hCaptcha, and Cloudflare Turnstile, which aims to avoid showing a
+    visible challenge at all. Some providers, such as PerimeterX with its <code>px-captcha</code>
+    press-and-hold widget, are used primarily on commerce sites to slow down inventory bots.</p>
+    <h2>Accessibility and alternatives</h2>
+    <p>CAPTCHAs have been criticised for excluding users with disabilities: transcribing distorted
+    text is difficult for blind users, and image tasks are difficult for users with low vision.
+    Audio alternatives, proof-of-work tests such as Hashcash, device attestation, and behavioural
+    analysis are used instead. Privacy advocates note that invisible risk analysis systems track
+    the visitor across the sites where they are embedded.</p>
+    <h2>See also</h2>
+    <ul>
+      <li><a href="https://en.wikipedia.org/wiki/Turing_test">Turing test</a></li>
+      <li><a href="https://developers.google.com/recaptcha/docs/guide">reCAPTCHA developer guide</a></li>
+    </ul>
+    <h2>References</h2>
+    <ol>
+      <li><a href="https://www.cs.cmu.edu/~biglou/captcha_carnegie.pdf">CAPTCHA: Using Hard AI Problems for Security</a></li>
+    </ol>
+  </div>
+</body>
+</html>

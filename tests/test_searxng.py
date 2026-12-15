@@ -58,7 +58,7 @@ def test_search_returns_normalized_hits(monkeypatch):
     backend = SearxngBackend(clock=FakeClock())
     hits = backend.search("solar", SearchFilters(), 8, Ctx())
     assert [h.url for h in hits] == ["https://a.example.edu/solar", "https://b.example.org/p"]
-    assert hits[0].published_at == "2025-01-02"
+    assert hits[0].published_at == "2025-01-02"  # wall-clock-ok: fixed SAMPLE fixture parse, cannot decay
     assert hits[0].engine == "searxng"
 
 

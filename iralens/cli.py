@@ -86,6 +86,27 @@ def _out(data: Any, as_json: bool) -> None:
         print(data)
 
 
+def _search_output(results: Any) -> dict:
+    """`iralens search` output: the results plus `search-api`'s diagnostics.
+
+    An empty search must never print as a bare `[]` (H-1): the caller gets
+    `outcomes` (what each engine did) and `no_results_reason` (why the set
+    is empty) exactly as `search-api` reports them.
+    """
+    response = getattr(results, "response", None)
+    artifacts = [item.to_dict() if hasattr(item, "to_dict") and callable(item.to_dict) else item
+                 for item in (results or [])]
+    if response is not None:
+        data = response.to_dict() if hasattr(response, "to_dict") else dict(response)
+        return {"results": artifacts,
+                "outcomes": data.get("outcomes", []),
+                "no_results_reason": data.get("no_results_reason", ""),
+                "summary": data.get("summary", "")}
+    return {"results": artifacts, "outcomes": [], "no_results_reason": "",
+            "summary": ("the query named a page; it was read instead of searched"
+                        if artifacts else "")}
+
+
 def _parse_params(pairs: List[str]) -> dict:
     params: dict = {}
     for pair in pairs:
@@ -300,7 +321,8 @@ def run(args: argparse.Namespace) -> tuple:
 
     with IraLens() as hil:
         if command == "search":
-            return (hil.search(args.query, limit=args.limit, backend=args.backend), EXIT_OK)
+            results = hil.search(args.query, limit=args.limit, backend=args.backend)
+            return (_search_output(results), EXIT_OK)
         if command == "research":
             opts = {"max_rounds": args.rounds, "max_queries": args.max_queries,
                     "min_sources": args.min_sources, "read_top_n": args.read_top}

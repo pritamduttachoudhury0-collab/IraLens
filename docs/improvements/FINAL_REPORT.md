@@ -37,7 +37,7 @@ No vendored Obscura file was changed. The Obscura licence position and attributi
 - `iralens/search/engines/wikipedia.py`, `bing.py`, `engines/__init__.py`, new `engines/mojeek.py`: language routing and opt-in engine registration.
 - `iralens/settings.py`: Indian government/accredited-domain source weights.
 - `tests/regression/test_benchmark_failures.py`, `tests/test_mojeek.py`, plus ranking/Wikipedia tests: regression and failure-injection coverage.
-- `benchmark/holdout/`: frozen 300-query JSONL, its builder/readme/hash, offline structural evaluator, 100 synthetic extraction pages and evaluator.
+- `benchmarks/holdout/`: frozen 300-query JSONL, its builder/readme/hash, offline structural evaluator, 100 synthetic extraction pages and evaluator.
 - `docs/improvements/phase-0.md` through `phase-5.md`, this report, and updates to `README.md`, `KNOWN_LIMITATIONS.md`, `BENCHMARKS.md`, `docs/search.md`, and `DECISIONS.md`.
 
 ## 4. Verification and actual results
@@ -50,8 +50,8 @@ Executed from repository root with Python 3.11.2 / `.venv`:
 | `.venv/bin/python -m pytest -q` | **463 passed, 14 skipped, 0 failed** in 41.05 s. Skips are tests requiring live network. |
 | `.venv/bin/ruff check --select E9,F,B .` | **All checks passed** |
 | `.venv/bin/mypy iralens` | **Success, no issues in 79 source files** |
-| `.venv/bin/python benchmark/holdout/evaluate_offline.py` | 300 unique IDs, exactly 30/category, 0 empty term sets; reports intent/script counts only. P@5 explicitly **NOT MEASURED**. |
-| `.venv/bin/python benchmark/holdout/evaluate_extraction.py` | **100/100** expected spans present on synthetic fixture HTML. Live/real-page extraction **NOT MEASURED**. |
+| `.venv/bin/python benchmarks/holdout/evaluate_offline.py` | 300 unique IDs, exactly 30/category, 0 empty term sets; reports intent/script counts only. P@5 explicitly **NOT MEASURED**. |
+| `.venv/bin/python benchmarks/holdout/evaluate_extraction.py` | **100/100** expected spans present on synthetic fixture HTML. Live/real-page extraction **NOT MEASURED**. |
 | `.venv/bin/python scripts/ranking_benchmark.py` | legacy MRR 0.8750 → current 0.9250; legacy nDCG@5 0.9077 → current 0.9446, 20 synthetic cases. |
 | `pip wheel` (isolated build, `--no-deps`) | baseline archive wheel 1,180,881 bytes; current wheel 1,193,585 bytes; **+12,704 bytes**. Same isolated build command; no new mandatory dependencies. |
 | GitHub Actions PR checks | The first run passed Python 3.10 but failed Python 3.12 at the Offline test suite step; the Actions log endpoint returned EOF, so the failing assertion could not be identified. A subsequent run on the final documentation commit passed both Python 3.10 and 3.12. The initial failure was not reproduced; the latest required checks are green. |
@@ -62,9 +62,9 @@ Not run / not measurable here: live search quality on the frozen holdout, human 
 
 ## 5. Holdout and extraction artifacts
 
-- `benchmark/holdout/queries_holdout.jsonl`: **300** pre-tuning queries, 30/category; SHA-256 `2c96ebe8ba65b3a53278b7f9e4b411da08a972e8412ffb037ada595d28306aa5`.
-- `benchmark/holdout/extraction_pages.jsonl`: **100 synthetic pages**; SHA-256 `16d801a9a206b50f125cb00ba74a2e69133e7e4e64a53dbba7313e7a33832920`.
-- Commands: `.venv/bin/python benchmark/holdout/evaluate_offline.py` and `.venv/bin/python benchmark/holdout/evaluate_extraction.py`.
+- `benchmarks/holdout/queries_holdout.jsonl`: **300** pre-tuning queries, 30/category; SHA-256 `2c96ebe8ba65b3a53278b7f9e4b411da08a972e8412ffb037ada595d28306aa5`.
+- `benchmarks/holdout/extraction_pages.jsonl`: **100 synthetic pages**; SHA-256 `16d801a9a206b50f125cb00ba74a2e69133e7e4e64a53dbba7313e7a33832920`.
+- Commands: `.venv/bin/python benchmarks/holdout/evaluate_offline.py` and `.venv/bin/python benchmarks/holdout/evaluate_extraction.py`.
 - No query result set is included because live engines were unreachable. Do not treat the holdout as passed.
 
 ## 6. Remaining limitations / acceptance gaps

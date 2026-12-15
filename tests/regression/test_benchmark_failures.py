@@ -168,7 +168,8 @@ def test_d7_extracted_date_and_evidence_reach_result(tmp_path):
     eng = make_engine(tmp_path, [FakeBackend("bing", hits=one)], search_engines=("bing",),
                       search_min_engines=1)
     resp = eng.search("commission order", options=SearchOptions(reformulate=False, cache="bypass"))
-    assert resp.results[0].published_at == "2026-08-05"
+    # The date is parsed out of the fixed snippet text above; deterministic.
+    assert resp.results[0].published_at == "2026-08-05"  # wall-clock-ok: fixed snippet parse, cannot decay
     assert resp.results[0].date_evidence == "snippet_written"
 
 
