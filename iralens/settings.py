@@ -34,11 +34,14 @@ class Settings:
     # SearXNG instance is inserted before Bing, and paid backup is opt-in.
     #: Default chain: the keyless general lanes first (three HTML lanes plus
     #: the mesh's independent indexes — diversity is the point), then the
-    #: intent lanes. Marginalia/Mwmbl/Stract carry redundancy when a provider
-    #: walls the HTML lanes (M1 gate: >= 3 general indexes with solo success
-    #: >= threshold — counted over GENERAL_INDEXES only).
+    #: intent lanes. Marginalia/Mwmbl carry redundancy when a provider walls
+    #: the HTML lanes (M1 gate: >= 3 general indexes with solo success >=
+    #: threshold — counted over GENERAL_INDEXES only). Stract is NOT here:
+    #: its search service was retired (repository archived 2026; verified
+    #: live 2026-12-15 — see docs/search.md). The adapter stays registered
+    #: for self-hosted Stract instances.
     search_engines: Tuple[str, ...] = ("duckduckgo", "bing", "mojeek",
-                                       "marginalia", "mwmbl", "stract",
+                                       "marginalia", "mwmbl",
                                        "wikipedia", "semantic-search")
     search_min_engines: int = 2            # engines queried for cross-engine agreement
     search_max_results: int = 8
