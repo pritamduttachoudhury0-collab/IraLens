@@ -39,7 +39,28 @@ jobs:
       # grows and lowered only when the team explicitly agrees to it.
       # Never wire coverage to gate correctness claims on its own.
       - name: Offline test suite (coverage floor 76%, ratchet-only)
-        run: python -m pytest -q --cov=iralens --cov-report=term --cov-fail-under=76
+        run: |
+          set -o pipefail
+          python -m pytest -q --cov=iralens --cov-report=term --cov-fail-under=76 2>&1 | tee pytest-output.txt
+
+      # Make failures readable from the checks API (annotations), not only
+      # from the (sometimes unreachable) log archive.
+      - name: Report failures as annotations
+        if: failure()
+        run: |
+          python - <<'EOF'
+          import os, pathlib
+          out = pathlib.Path("pytest-output.txt")
+          lines = out.read_text(errors="replace").splitlines() if out.exists() else []
+          for line in lines:
+              s = line.strip()
+              if s.startswith(("FAILED ", "ERROR ")):
+                  print(f"::error title=pytest::{s}")
+              if s.startswith("TOTAL") or ("passed" in s and "failed" in s):
+                  print(f"::notice title=pytest::{s}")
+          if not lines:
+              print("::error title=pytest::no pytest output captured")
+          EOF
 
       - name: Benchmark harness self-test (offline, includes H-5 partial-run semantics)
         run: python benchmarks/run_benchmark.py --self-test
