@@ -354,3 +354,32 @@ def test_native_site_on_at_least_two_backends() -> None:
               if backend.filter_modes(SearchFilters.build(
                   include_domains=("example.org",)))["include_domains"] == "native"]
     assert len(native) >= 2
+
+
+def test_mwmbl_parses_real_captured_shape() -> None:
+    """Mwmbl: top-level JSON array, title/extract as highlight segments."""
+    from iralens.search.providers.adapters import mwmbl
+    payload = json.loads(_fixture("mwmbl_response.json"))
+    assert isinstance(payload, list)              # captured shape, 2026-12-15
+    hits = mwmbl.parse_mwmbl_results(payload, "solar cell efficiency", 5)
+    assert hits[0].title == "Solar cell efficiency boosted by bio-material"
+    assert hits[0].url == "https://optics.org/news/10/10/40"
+    assert hits[1].title == "cell efficiency Archives - PV Tech"
+    assert "City University" in hits[1].snippet   # segments joined
+
+
+def test_stract_parses_source_verified_shape(monkeypatch) -> None:
+    """Stract: /beta/api/search, camelCase body, webpages[].snippet fragments."""
+    from iralens.search.providers.adapters import stract
+    calls = _capture(monkeypatch, "iralens.search.providers.adapters.stract",
+                     _fixture("stract_response.json"))
+    backend = stract.StractBackend()
+    hits = backend.search("solar cell efficiency", SearchFilters.build(), 5, None)
+    url, kwargs = calls[0]
+    assert url.endswith("/beta/api/search")       # /api/search 308-redirects
+    body = json.loads(kwargs["data"].decode("utf-8"))
+    assert "numResults" in body and "flattenResponse" in body
+    assert hits[0].title == "Solar cell efficiency explained"
+    assert hits[0].snippet.startswith("A review of single-junction")
+    assert "and the practical records behind them." in hits[0].snippet
+    assert hits[1].engine == "stract"

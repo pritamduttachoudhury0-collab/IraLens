@@ -18,11 +18,30 @@ from ...schema import SearchFilters, SearchHit
 ENDPOINT = "https://api.mwmbl.org/search/"
 
 
+def _flatten(value: Any) -> str:
+    """Mwmbl renders text as highlight segments: [{value, is_bold}, ...].
+
+    Confirmed against a live capture (2026-12-15, benchmarks/fixtures/
+    captured/mwmbl/): `title` and `extract` are segment lists, and the
+    response is a top-level JSON array. Plain strings are also accepted so
+    the parser survives either serialization.
+    """
+    if isinstance(value, str):
+        return value
+    if isinstance(value, list):
+        return "".join(str(seg.get("value", "")) for seg in value
+                       if isinstance(seg, dict))
+    return ""
+
+
 def parse_mwmbl_results(payload: Any, query: str, limit: int,
                         engine: str = "mwmbl") -> List[SearchHit]:
-    if not isinstance(payload, dict):
+    if isinstance(payload, list):
+        items = payload
+    elif isinstance(payload, dict):
+        items = payload.get("results") or payload.get("hits")
+    else:
         return []
-    items = payload.get("results") or payload.get("hits")
     if not isinstance(items, list):
         return []
     hits: List[SearchHit] = []
@@ -30,13 +49,13 @@ def parse_mwmbl_results(payload: Any, query: str, limit: int,
         if not isinstance(item, dict):
             continue
         url = str(item.get("url") or item.get("link") or "").strip()
-        title = str(item.get("title") or "").strip()
+        title = _flatten(item.get("title")).strip()
         if not url:
             continue
         hits.append(SearchHit(
             title=(title or url)[:200],
             url=url,
-            snippet=str(item.get("extract") or item.get("description") or "").strip()[:400],
+            snippet=_flatten(item.get("extract") or item.get("description"))[:400],
             engine=engine,
             position=len(hits) + 1,
             query=query,
@@ -60,7 +79,7 @@ class MwmblBackend(SearchBackend):
         endpoint = ENDPOINT + "?" + urllib.parse.urlencode(
             {"s": query, "n": min(max(1, limit), 20)})
         try:
-            text = fetch_url_text(endpoint, timeout=15, max_bytes=4 * 1024 * 1024,
+            text = fetch_url_text(endpoint, timeout=45, max_bytes=4 * 1024 * 1024,
                                   headers={"Accept": "application/json",
                                            "User-Agent": "IraLens/0.1"},
                                   same_origin_redirects=True)
@@ -69,7 +88,7 @@ class MwmblBackend(SearchBackend):
             status = getattr(exc, "detail", "") or type(exc).__name__
             raise SourceUnavailableError("mwmbl request failed",
                                          detail=str(status)[:120]) from exc
-        if not isinstance(payload, dict):
+        if not isinstance(payload, (dict, list)):
             raise SourceUnavailableError("mwmbl returned an invalid response",
                                          detail="invalid_json_shape")
         return parse_mwmbl_results(payload, query, limit)

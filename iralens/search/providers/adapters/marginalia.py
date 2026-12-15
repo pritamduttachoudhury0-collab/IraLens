@@ -63,7 +63,7 @@ class MarginaliaBackend(SearchBackend):
         endpoint = ENDPOINT + urllib.parse.quote(query, safe="") + \
             "?" + urllib.parse.urlencode({"count": min(max(1, limit), 20)})
         try:
-            text = fetch_url_text(endpoint, timeout=15, max_bytes=4 * 1024 * 1024,
+            text = fetch_url_text(endpoint, timeout=45, max_bytes=4 * 1024 * 1024,
                                   headers={"Accept": "application/json",
                                            "User-Agent": "IraLens/0.1"},
                                   same_origin_redirects=True)
