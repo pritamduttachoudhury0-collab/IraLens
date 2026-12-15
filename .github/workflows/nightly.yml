@@ -25,6 +25,10 @@ jobs:
       contents: write
     steps:
       - uses: actions/checkout@v4
+        with:
+          # On a labeled PR run, check out the PR branch (not the detached
+          # merge ref) so captured fixtures can be committed back to it.
+          ref: ${{ github.head_ref || github.ref_name }}
 
       - uses: actions/setup-python@v5
         with:
@@ -47,7 +51,7 @@ jobs:
             echo "no new captures"
           else
             git commit -m "nightly: captured provider fixtures"
-            git push
+            git push origin "HEAD:${GITHUB_HEAD_REF:-$GITHUB_REF_NAME}"
           fi
 
   canary:
