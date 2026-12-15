@@ -3,9 +3,15 @@
   "rows": [
     {
       "what": "Offline + local-fixture test suite (Python 3.11)",
-      "result": "**1120 passed, 15 skipped, 0 failed** (includes local V8 browser integration tests; skipped tests need live network or the local V8 engine — CI with egress runs 14 more live integration tests: 1134 passed, 1 skipped; coverage 76.9%, ratchet floor 76)",
+      "result": "**1187 passed, 1 skipped, 0 failed** in CI (Python 3.10–3.13 matrix, run 49483191337; includes 15 live integration tests in the egress legs). Local offline: 1172 passed, 1 skipped. Coverage floor 76 enforced in CI.",
       "date": "2026-12-15",
-      "evidence": "`pytest -q --cov=iralens`"
+      "evidence": "`pytest -q --cov=iralens` in CI `49483191337`; local `pytest -q`"
+    },
+    {
+      "what": "Provider mesh live gate (M1), CI canary — general indexes solo + keyless replacement",
+      "result": "**2 of 3 general indexes at solo >= threshold: bing 0.95, mwmbl 0.9833** (canary run 49474942590). Not measured at threshold: duckduckgo 0.0 (captcha wall), mojeek 0.0 (403 wall), marginalia 0.0 (API timeout from CI), stract — lane retired (service defunct, verified 2026-12-15). availability 1.0, quality_dev 0.7714, quality_heldout 0.8167, keyless replacement rate 0.785 (target >= 0.87, not yet met). First mesh-chain run measured mwmbl 0.0 until a real-capture fixture exposed our parser bug (segment-valued title/extract); fixed and re-measured.",
+      "date": "2026-12-15",
+      "evidence": "`Nightly mesh canary` workflow (label-triggered) runs 49468054838 / 49470422259 / 49474942590; fixtures in `benchmarks/fixtures/captured/`"
     },
     {
       "what": "Recent news, frozen 25-query live set (current code, audit runner)",
