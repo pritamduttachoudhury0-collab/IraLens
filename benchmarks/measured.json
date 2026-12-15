@@ -3,7 +3,7 @@
   "rows": [
     {
       "what": "Offline + local-fixture test suite (Python 3.11)",
-      "result": "**1120 passed, 15 skipped, 0 failed** (includes local V8 browser integration tests; skipped tests require live network or the local V8 engine; coverage 76%, the CI ratchet floor)",
+      "result": "**1120 passed, 15 skipped, 0 failed** (includes local V8 browser integration tests; skipped tests need live network or the local V8 engine — CI with egress runs 14 more live integration tests: 1134 passed, 1 skipped; coverage 76.9%, ratchet floor 76)",
       "date": "2026-12-15",
       "evidence": "`pytest -q --cov=iralens`"
     },

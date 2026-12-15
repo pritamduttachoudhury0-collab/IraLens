@@ -191,7 +191,7 @@ says so.
 <!-- measured:begin -->
 | What | Result | Date | Evidence |
 |---|---|---|---|
-| Offline + local-fixture test suite (Python 3.11) | **1120 passed, 15 skipped, 0 failed** (includes local V8 browser integration tests; skipped tests require live network or the local V8 engine; coverage 76%, the CI ratchet floor) | 2026-12-15 | `pytest -q --cov=iralens` |
+| Offline + local-fixture test suite (Python 3.11) | **1120 passed, 15 skipped, 0 failed** (includes local V8 browser integration tests; skipped tests need live network or the local V8 engine — CI with egress runs 14 more live integration tests: 1134 passed, 1 skipped; coverage 76.9%, ratchet floor 76) | 2026-12-15 | `pytest -q --cov=iralens` |
 | Recent news, frozen 25-query live set (current code, audit runner) | **4/25 genuine** — 25/25 fresh, so relevance is the failing dimension, never freshness; no row claims the old 20/20 | 2026-12-14 | `python benchmarks/run_recent_news.py` |
 | Offline + local-fixture test suite (Python 3.11, pre-M0 baseline) | **843 passed, 14 skipped, 0 failed** | 2026-10-19 | `tests/` · [error register](docs/audit/ERROR_REGISTER.md) |
 | Offline + local-fixture test suite (Python 3.11, pre-0.3.1 baseline) | **644 passed, 14 skipped, 0 failed** | 2026-10-18 | `tests/` (recorded before the 0.3.1 remediation) |

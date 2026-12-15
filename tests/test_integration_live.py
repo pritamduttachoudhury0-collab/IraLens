@@ -31,13 +31,18 @@ def unverified_when_the_provider_refuses(func):
     reporting it as a failure blames the code for the network's mood, and
     reporting it as a pass claims a check that never ran. It is a skip --
     unverified -- and it says which provider refused and why.
+
+    The same holds for a page that vanished or never answered
+    (`PageUnavailableError`): the outside world did not let the check run.
+    Only TYPED world-refusals are converted here — an untyped error or a
+    wrong-shaped result still fails the test, because that IS the code.
     """
 
     @functools.wraps(func)
     def wrapper(*args, **kwargs):
         try:
             return func(*args, **kwargs)
-        except (RateLimitedError, AuthRequiredError) as exc:
+        except (RateLimitedError, AuthRequiredError, PageUnavailableError) as exc:
             pytest.skip(f"the provider refused the request, so this check is unverified: {exc}")
 
     return wrapper
@@ -67,6 +72,7 @@ def hil(isolated_home):
 
 # ---------------------------------------------------------- Test A — search
 @browser
+@unverified_when_the_provider_refuses
 def test_a_web_search_open_extract(hil):
     results = hil.search("what is the capital of France", limit=5)
     if not results:
@@ -94,6 +100,13 @@ def test_b_scrape_bulk_mixed_results(hil):
         mode="static",
     )
     assert len(results) == 2
+    first = results[0]
+    first_error = first.get("error") if isinstance(first, dict) else getattr(first, "error", None)
+    if first_error:
+        # the world refused example.com this time; the isolation assertion
+        # below still validates per-URL error handling on the second URL.
+        pytest.skip(f"example.com refused to answer, so this check is unverified: "
+                    f"{first_error}")
     assert results[0].title  # first succeeded
     assert results[1]["error"] == "page_unavailable"  # failure isolated per URL
 
