@@ -1,0 +1,30 @@
+{
+  "lane": "bing",
+  "query": "solar cell efficiency",
+  "ok": true,
+  "request": {},
+  "response": "",
+  "hits": [
+    {
+      "title": "SOLAR | Division of Information Technology - Beyond IT",
+      "url": "https://it.stonybrook.edu/services/solar"
+    },
+    {
+      "title": "Solar energy | Definition, Uses, Examples, Advantages, & Facts",
+      "url": "https://www.britannica.com/science/solar-energy"
+    },
+    {
+      "title": "Solar Energy | Department of Energy",
+      "url": "https://www.energy.gov/topics/solar-energy"
+    },
+    {
+      "title": "Your Solar Price in 90 Seconds | Solar.com",
+      "url": "https://www.solar.com/"
+    },
+    {
+      "title": "Solar energy - Wikipedia",
+      "url": "https://en.wikipedia.org/wiki/Solar_energy"
+    }
+  ],
+  "captured_at": "2026-12-15T05:55:56.086196+00:00"
+}
