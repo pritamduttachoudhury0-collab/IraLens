@@ -13,6 +13,10 @@ on:
   schedule:
     - cron: "17 3 * * *"
   workflow_dispatch:
+  # Pre-merge lever: labeling the PR runs the canary from the PR branch
+  # (schedule/dispatch only register once the workflow is on main).
+  pull_request:
+    types: [labeled]
 
 jobs:
   capture:
