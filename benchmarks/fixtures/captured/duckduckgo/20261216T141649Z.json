@@ -1,0 +1,10 @@
+{
+  "lane": "duckduckgo",
+  "query": "solar cell efficiency",
+  "ok": false,
+  "request": {},
+  "response": "",
+  "reason": "source_unavailable",
+  "detail": "captcha",
+  "captured_at": "2026-12-16T14:16:49.727618+00:00"
+}

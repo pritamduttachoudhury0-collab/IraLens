@@ -1,0 +1,10 @@
+{
+  "lane": "google-pse",
+  "query": "solar cell efficiency",
+  "ok": false,
+  "request": {},
+  "response": "",
+  "reason": "source_unavailable",
+  "detail": "not_configured",
+  "captured_at": "2026-12-16T14:17:48.506497+00:00"
+}

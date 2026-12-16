@@ -1,0 +1,30 @@
+{
+  "lane": "bing",
+  "query": "solar cell efficiency",
+  "ok": true,
+  "request": {},
+  "response": "",
+  "hits": [
+    {
+      "title": "Solar - Sourcing- og servicepartner til installation og industri",
+      "url": "https://www.solar.dk/"
+    },
+    {
+      "title": "SOLAR | Division of Information Technology - Beyond IT",
+      "url": "https://it.stonybrook.edu/services/solar"
+    },
+    {
+      "title": "Your Solar Price in 90 Seconds | Solar.com",
+      "url": "https://www.solar.com/"
+    },
+    {
+      "title": "Solar power - Wikipedia",
+      "url": "https://en.wikipedia.org/wiki/Solar_power"
+    },
+    {
+      "title": "Solar energy - Wikipedia",
+      "url": "https://en.wikipedia.org/wiki/Solar_energy"
+    }
+  ],
+  "captured_at": "2026-12-16T14:16:49.892578+00:00"
+}
