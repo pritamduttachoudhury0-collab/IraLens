@@ -1,0 +1,30 @@
+{
+  "lane": "bing",
+  "query": "solar cell efficiency",
+  "ok": true,
+  "request": {},
+  "response": "",
+  "hits": [
+    {
+      "title": "Solar cell efficiency - Wikipedia",
+      "url": "https://en.wikipedia.org/wiki/Solar-cell_efficiency"
+    },
+    {
+      "title": "Best Research-Cell Efficiency Chart | Photovoltaic Research | NLR",
+      "url": "https://www.nlr.gov/pv/cell-efficiency"
+    },
+    {
+      "title": "Solar cell efficiency tables: Version 69 - ScienceDirect",
+      "url": "https://www.sciencedirect.com/science/article/pii/S254243512600437X"
+    },
+    {
+      "title": "Solar Photovoltaic Performance and Efficiency Basics",
+      "url": "https://www.energy.gov/cmei/systems/solar-photovoltaic-performance-and-efficiency-basics"
+    },
+    {
+      "title": "All solar cell efficiencies at a glance – updated",
+      "url": "https://www.pv-magazine.com/2026/12/07/all-solar-cell-efficiencies-at-a-glance-updated-6/"
+    }
+  ],
+  "captured_at": "2026-12-17T09:42:26.572263+00:00"
+}
