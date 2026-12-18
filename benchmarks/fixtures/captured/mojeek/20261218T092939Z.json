@@ -1,0 +1,10 @@
+{
+  "lane": "mojeek",
+  "query": "solar cell efficiency",
+  "ok": false,
+  "request": {},
+  "response": "",
+  "reason": "page_unavailable",
+  "detail": "http_403",
+  "captured_at": "2026-12-18T09:29:39.233779+00:00"
+}

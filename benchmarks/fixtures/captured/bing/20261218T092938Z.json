@@ -1,0 +1,30 @@
+{
+  "lane": "bing",
+  "query": "solar cell efficiency",
+  "ok": true,
+  "request": {},
+  "response": "",
+  "hits": [
+    {
+      "title": "SOLAR | Division of Information Technology - Beyond IT",
+      "url": "https://it.stonybrook.edu/services/solar"
+    },
+    {
+      "title": "Solar energy | Definition, Uses, Examples, Advantages, & Facts",
+      "url": "https://www.britannica.com/science/solar-energy"
+    },
+    {
+      "title": "Solar Energy | Department of Energy",
+      "url": "https://www.energy.gov/topics/solar-energy"
+    },
+    {
+      "title": "Solar Cannabis Co. | Recreational Cannabis Dispensaries",
+      "url": "https://solarthera.com/"
+    },
+    {
+      "title": "How Does Solar Energy Work? - Department of Energy",
+      "url": "https://www.energy.gov/cmei/systems/how-does-solar-energy-work"
+    }
+  ],
+  "captured_at": "2026-12-18T09:29:38.604754+00:00"
+}

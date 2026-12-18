@@ -1,0 +1,17 @@
+{
+  "lane": "marginalia",
+  "query": "solar cell efficiency",
+  "ok": false,
+  "request": {
+    "url": "https://api.marginalia.nu/public/search/solar%20cell%20efficiency?count=5",
+    "headers": {
+      "Accept": "application/json",
+      "User-Agent": "IraLens/0.1"
+    },
+    "body": ""
+  },
+  "response": "",
+  "reason": "source_unavailable",
+  "detail": "timeout",
+  "captured_at": "2026-12-18T09:30:25.018680+00:00"
+}
