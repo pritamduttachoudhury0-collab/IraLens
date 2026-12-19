@@ -9,12 +9,17 @@ and their backends are internal implementation details.
 
 from __future__ import annotations
 
+import math
+import threading
+from contextlib import contextmanager
+from dataclasses import dataclass, field
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Dict, List, Optional, Union
+from typing import TYPE_CHECKING, Any, Callable, Dict, List, Optional, Union
 
 from . import content_guard, errors
 from .config import Config
 from .engine.native import BrowserEngine
+from .handoff import DEFAULT_HANDOFF_MODE, PENDING, RESOLVED, SUCCEEDED, ChallengeStore, normalize_handoff_mode, safe_report
 from .model import Artifact
 from .search.schema import SearchFilters, SearchOptions, SearchResponse
 
@@ -57,13 +62,39 @@ def scan_artifact(artifact: Artifact) -> Artifact:
 class Context:
     """Shared services handed to sources (internal)."""
 
-    def __init__(self, config: Config, session: Session, engine_factory) -> None:
+    def __init__(self, config: Config, session: Session, engine_factory, handoff_options=None) -> None:
         self.config = config
         self.session = session
         self._engine_factory = engine_factory
+        self._handoff_options = handoff_options
 
     def engine(self) -> BrowserEngine:
         return self._engine_factory()
+
+    def handoff_options(self) -> Dict[str, Any]:
+        return self._handoff_options() if callable(self._handoff_options) else {}
+
+
+@dataclass
+class _HandoffPolicy:
+    mode: str = DEFAULT_HANDOFF_MODE
+    timeout: float = 900.0
+    callback: Optional[Callable[[errors.HumanVerificationRequiredError], Any]] = None
+    wait: Optional[bool] = None
+
+    @property
+    def blocking(self) -> bool:
+        return self.wait if self.wait is not None else self.callback is not None
+
+
+@dataclass
+class _HandoffOperation:
+    paused: threading.Event = field(default_factory=threading.Event)
+    done: threading.Event = field(default_factory=threading.Event)
+    handoffs: List[str] = field(default_factory=list)
+    current: Optional[errors.HumanVerificationRequiredError] = None
+    result: Any = None
+    error: Optional[BaseException] = None
 
 
 class IraLens:
@@ -73,11 +104,27 @@ class IraLens:
         self,
         config: Optional[Config] = None,
         session: Optional[Session] = None,
+        *,
+        handoff: Optional[str] = None,
+        handoff_timeout: Optional[float] = None,
+        handoff_callback: Optional[Callable[[errors.HumanVerificationRequiredError], Any]] = None,
+        handoff_wait: Optional[bool] = None,
+        handoff_timeout_seconds: Optional[float] = None,
+        on_handoff: Optional[Callable[[errors.HumanVerificationRequiredError], Any]] = None,
+        challenge_store: Optional[ChallengeStore] = None,
     ) -> None:
         self.config = config or Config()
         self.session = session or Session()
         self._engine: Optional[BrowserEngine] = None
-        self._context = Context(self.config, self.session, self._engine_handle)
+        self.challenge_store = challenge_store or ChallengeStore()
+        self._handoff_defaults: Dict[str, Any] = {"handoff": handoff,
+                                                   "handoff_timeout": handoff_timeout if handoff_timeout is not None else handoff_timeout_seconds,
+                                                   "handoff_callback": handoff_callback if handoff_callback is not None else on_handoff,
+                                                   "handoff_wait": handoff_wait}
+        self._handoff_local = threading.local()
+        self._handoff_operations: Dict[str, _HandoffOperation] = {}
+        self._handoff_lock = threading.RLock()
+        self._context = Context(self.config, self.session, self._engine_handle, self._context_handoff)
 
     # ------------------------------------------------------------------ core
     def _engine_handle(self) -> BrowserEngine:
@@ -88,6 +135,189 @@ class IraLens:
     def engine(self) -> BrowserEngine:
         """The shared browser engine handle (advanced/internal use)."""
         return self._engine_handle()
+
+    def set_handoff(self, handoff: Optional[str] = None, *, timeout: Optional[float] = None,
+                    callback: Optional[Callable[[errors.HumanVerificationRequiredError], Any]] = None,
+                    wait: Optional[bool] = None) -> None:
+        """Set per-facade defaults; explicit operation options still win."""
+        if handoff is not None:
+            self._handoff_defaults["handoff"] = handoff
+        if timeout is not None:
+            self._handoff_defaults["handoff_timeout"] = timeout
+        if callback is not None:
+            self._handoff_defaults["handoff_callback"] = callback
+        if wait is not None:
+            self._handoff_defaults["handoff_wait"] = wait
+        self._policy()
+
+    def _policy(self, handoff: Optional[str] = None, timeout: Optional[float] = None,
+                callback: Optional[Callable[[errors.HumanVerificationRequiredError], Any]] = None,
+                wait: Optional[bool] = None) -> _HandoffPolicy:
+        from .settings import Settings
+
+        settings = Settings.from_config(self.config)
+        mode = handoff if handoff is not None else self._handoff_defaults.get("handoff")
+        if mode is None:
+            mode = settings.challenge_handoff
+        try:
+            mode = normalize_handoff_mode(mode)
+        except ValueError as exc:
+            raise errors.InvalidInputError(str(exc)) from exc
+        seconds = timeout if timeout is not None else self._handoff_defaults.get("handoff_timeout")
+        if seconds is None:
+            seconds = settings.challenge_handoff_timeout_seconds
+        try:
+            seconds = float(seconds)
+        except (TypeError, ValueError) as exc:
+            raise errors.InvalidInputError("handoff timeout must be a non-negative number") from exc
+        if not math.isfinite(seconds) or seconds < 0:
+            raise errors.InvalidInputError("handoff timeout must be a finite non-negative number")
+        cb = callback if callback is not None else self._handoff_defaults.get("handoff_callback")
+        if cb is not None and not callable(cb):
+            raise errors.InvalidInputError("handoff callback must be callable")
+        blocking = wait if wait is not None else self._handoff_defaults.get("handoff_wait")
+        return _HandoffPolicy(str(mode), seconds, cb, blocking)
+
+    def _context_handoff(self) -> Dict[str, Any]:
+        policy = getattr(self._handoff_local, "policy", None) or self._policy()
+        return {"handoff": policy.mode, "handoff_timeout": policy.timeout}
+
+    @contextmanager
+    def _handoff_scope(self, policy: _HandoffPolicy, operation: Optional[_HandoffOperation]):
+        previous = getattr(self._handoff_local, "policy", None), getattr(self._handoff_local, "operation", None)
+        self._handoff_local.policy, self._handoff_local.operation = policy, operation
+        try:
+            yield
+        finally:
+            self._handoff_local.policy, self._handoff_local.operation = previous
+
+    def _run_handoff(self, work: Callable[[], Any], policy: _HandoffPolicy) -> Any:
+        if policy.mode == "off":
+            with self._handoff_scope(policy, None):
+                return work()
+        if policy.callback is not None and policy.blocking is None:
+            policy = _HandoffPolicy(policy.mode, policy.timeout, policy.callback, True)
+        operation = _HandoffOperation()
+        if policy.blocking:
+            with self._handoff_scope(policy, operation):
+                try:
+                    operation.result = work()
+                    return operation.result
+                except BaseException as exc:
+                    operation.error = exc
+                    raise
+                finally:
+                    operation.done.set()
+
+        def target() -> None:
+            with self._handoff_scope(policy, operation):
+                try:
+                    operation.result = work()
+                except BaseException as exc:
+                    operation.error = exc
+                finally:
+                    operation.done.set()
+
+        threading.Thread(target=target, name="iralens-human-handoff", daemon=True).start()
+        while not operation.done.is_set():
+            if operation.paused.is_set() and operation.current is not None:
+                raise operation.current
+            operation.done.wait(0.05)
+        if operation.error is not None:
+            raise operation.error
+        return operation.result
+
+    def _signal_callback(self, error: errors.HumanVerificationRequiredError, value: Any) -> None:
+        if value is None:
+            return
+        if isinstance(value, dict):
+            self.challenge_resolve(error.handoff_id, answer=value.get("answer"), done=value.get("done"),
+                                   cookies=value.get("cookies"), storage_state=value.get("storage_state"))
+        elif value is True or (isinstance(value, str) and value.strip().lower() == "done"):
+            self.challenge_resolve(error.handoff_id, done=True)
+        elif value is False or (isinstance(value, str) and value.strip().lower() in ("skip", "abort")):
+            self.challenge_abort(error.handoff_id)
+        elif isinstance(value, str) and value.strip():
+            self.challenge_resolve(error.handoff_id, answer=value)
+
+    def _pause(self, error: errors.HumanVerificationRequiredError, resume: Callable[[], Any]) -> Any:
+        policy = getattr(self._handoff_local, "policy", None) or self._policy()
+        if policy.mode != "ask":
+            raise error
+        operation = getattr(self._handoff_local, "operation", None)
+        if operation is not None:
+            with self._handoff_lock:
+                self._handoff_operations[error.handoff_id] = operation
+                operation.handoffs.append(error.handoff_id)
+                operation.current = error
+                operation.paused.set()
+        try:
+            if policy.callback is not None:
+                try:
+                    self._signal_callback(error, policy.callback(error))
+                except errors.InvalidInputError:
+                    raise
+                except Exception as exc:
+                    self.challenge_store.abort(error.handoff_id)
+                    record = self.challenge_store.get(error.handoff_id)
+                    raise self.challenge_store.fallback(record, reason=f"operator callback failed ({type(exc).__name__})") from exc
+            record = self.challenge_store.wait(error.handoff_id)
+            if record.get("status") not in (RESOLVED, SUCCEEDED):
+                raise self.challenge_store.fallback(record)
+            try:
+                return resume()
+            except errors.IraLensError as exc:
+                verdict = getattr(exc, "verdict", None)
+                report = verdict.to_dict() if verdict is not None and hasattr(verdict, "to_dict") else verdict if isinstance(verdict, dict) else None
+                self.challenge_store.finish(error.handoff_id, success=False, note=exc.message, report=report)
+                raise
+        finally:
+            if operation is not None and operation.current is error:
+                with self._handoff_lock:
+                    operation.current = None
+
+    def challenge_status(self, handoff_id: str) -> Dict[str, Any]:
+        """Inspect a handoff and, in this process, its original operation."""
+        record = self.challenge_store.get(handoff_id)
+        with self._handoff_lock:
+            operation = self._handoff_operations.get(handoff_id)
+        if operation is not None:
+            state: Dict[str, Any] = {"status": "completed" if operation.done.is_set() else "running"}
+            if operation.current is not None and operation.current.handoff_id != handoff_id:
+                state["next_handoff"] = operation.current.to_dict()
+            if operation.done.is_set():
+                if operation.error is not None:
+                    state["status"] = "failed"
+                    state["error"] = operation.error.to_dict() if isinstance(operation.error, errors.IraLensError) else {
+                        "error": "internal_error", "message": public_message(operation.error)}
+                elif operation.result is not None:
+                    state["result"] = operation.result.to_dict() if hasattr(operation.result, "to_dict") else operation.result
+                    record["result"] = state["result"]
+            record["operation"] = state
+        return record
+
+    def challenge_resolve(self, handoff_id: str, answer: Optional[str] = None, done: Optional[bool] = None, *,
+                         cookies: Optional[List[Dict[str, Any]]] = None,
+                         storage_state: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+        """Signal an operator answer/done; the original operation resumes itself."""
+        self.challenge_store.resolve(handoff_id, answer=answer, done=done, cookies=cookies, storage_state=storage_state)
+        return self.challenge_status(handoff_id)
+
+    def challenge_wait(self, handoff_id: str, timeout: Optional[float] = None) -> Dict[str, Any]:
+        """Wait for an operator signal (or the record deadline), without exposing the answer."""
+        self.challenge_store.wait(handoff_id, timeout=timeout)
+        return self.challenge_status(handoff_id)
+
+    def challenge_abort(self, handoff_id: str) -> Dict[str, Any]:
+        """Abort a handoff; a waiting read fails honestly and research skips it."""
+        self.challenge_store.abort(handoff_id)
+        return self.challenge_status(handoff_id)
+
+    def challenges_list(self) -> List[Dict[str, Any]]:
+        return self.challenge_store.list()
+
+    def challenge_list(self) -> List[Dict[str, Any]]:
+        return self.challenges_list()
 
     # ------------------------------------------------------------- discovery
     def search(self, query: str, limit: int = 8, backend: str = "") -> List[Artifact]:
@@ -129,7 +359,8 @@ class IraLens:
 
         filters: date_from, date_to (yyyy-mm-dd), include_domains, exclude_domains,
                  file_type, language, region.
-        options: max_results, engines, reformulate, cache (use|bypass|refresh).
+        options: max_results, engines, reformulate, cache (use|bypass|refresh),
+                 timeout_seconds (optional provider-chain budget, capped by settings).
         """
         from .search.schema import SearchFilters as _Filters, SearchOptions as _Options
 
@@ -185,15 +416,20 @@ class IraLens:
                 out.append(artifact)
         return out
 
-    def research(self, question: str, options: Optional[Dict[str, Any]] = None) -> "ResearchReport":
-        """Multi-round research with a cited report.
+    def research(self, question: str, options: Optional[Dict[str, Any]] = None, *,
+                 handoff: Optional[str] = None, handoff_timeout: Optional[float] = None,
+                 handoff_callback: Optional[Callable[[errors.HumanVerificationRequiredError], Any]] = None,
+                 handoff_wait: Optional[bool] = None) -> "ResearchReport":
+        """Multi-round research with a cited report and optional human handoff."""
+        opts = dict(options or {})
+        handoff = opts.pop("handoff", handoff)
+        handoff_timeout = opts.pop("handoff_timeout_seconds", opts.pop("handoff_timeout", handoff_timeout))
+        handoff_callback = opts.pop("handoff_callback", opts.pop("on_handoff", handoff_callback))
+        handoff_wait = opts.pop("handoff_wait", handoff_wait)
+        policy = self._policy(handoff, handoff_timeout, handoff_callback, handoff_wait)
+        return self._run_handoff(lambda: self._research(question, opts), policy)
 
-        Plans queries, searches, and reads top sources locally first; JS-shell
-        pages fall back to the local browser when it is installed. The optional
-        remote reader is off by default. Evidence is heuristic and cited, not
-        verified. Options:
-        max_rounds, max_queries, min_sources, max_results, read_top_n.
-        """
+    def _research(self, question: str, options: Optional[Dict[str, Any]]) -> "ResearchReport":
         from .research import ResearchPlanner
         from .research.schema import ResearchOptions
         from .settings import Settings
@@ -216,11 +452,15 @@ class IraLens:
         web = get_source("web")
         assert isinstance(web, WebSource)
 
-        def reader(url: str) -> str:
-            # Bound what the reader returns; the planner trims further for
-            # the replay trace. This keeps a huge page out of memory.
-            return web.read_url(url, self._context, mode="auto",
-                                max_chars=settings.research_page_chars * 4).content
+        def reader(url: str) -> Artifact:
+            # Keep metadata: the planner records operator-verified reads in
+            # its trace. The text budget is still bounded before analysis.
+            max_chars = settings.research_page_chars * 4
+            try:
+                return web.read_url(url, self._context, mode="auto", max_chars=max_chars)
+            except errors.HumanVerificationRequiredError as exc:
+                handoff_id = exc.handoff_id
+                return self._pause(exc, lambda: self._resume_read(web, url, max_chars, handoff_id))
 
         report = ResearchPlanner(settings, search, reader=reader).run(question, opts)
         self.session.last_query = question
@@ -266,14 +506,42 @@ class IraLens:
         mode: str = "auto",
         max_chars: int = 20000,
         discovered_from: Optional[str] = None,
+        *,
+        handoff: Optional[str] = None,
+        handoff_timeout: Optional[float] = None,
+        handoff_callback: Optional[Callable[[errors.HumanVerificationRequiredError], Any]] = None,
+        handoff_wait: Optional[bool] = None,
     ) -> Artifact:
-        """Open any URL as one continuous operation.
+        """Open any URL; handoff can pause, call back, or wait for a human."""
+        policy = self._policy(handoff, handoff_timeout, handoff_callback, handoff_wait)
+        return self._run_handoff(lambda: self._open(url, mode, max_chars, discovered_from), policy)
 
-        mode: auto    — specialized source if the URL matches one, else web
-              browser — force full browser rendering
-              static  — force the fast static reader
-              source  — require the specialized source (error if none)
-        """
+    def _resume_read(self, web: WebSource, url: str, max_chars: int, handoff_id: str) -> Artifact:
+        navigation = self.engine().resume_challenge(handoff_id)
+        if not isinstance(navigation, dict):
+            navigation = {}
+        artifact = web.read_after_handoff(url, self._context, navigation, max_chars=max_chars)
+        return self._mark_handoff_artifact(artifact, handoff_id)
+
+    def _mark_handoff_artifact(self, artifact: Artifact, handoff_id: str) -> Artifact:
+        record = self.challenge_store.get(handoff_id)
+        if record.get("status") == RESOLVED:
+            report = {**record.get("challenge", {}), "solver": "human-operator", "outcome": "solved", "handoff_id": handoff_id}
+            record = self.challenge_store.finish(handoff_id, success=True, report=report)
+        if record.get("status") == SUCCEEDED:
+            stamp = record.get("read_after_operator_verification_at") or ""
+            if stamp:
+                artifact.metadata["read_after_operator_verification_at"] = stamp
+                artifact.provenance["read_after_operator_verification_at"] = stamp
+                artifact.provenance["operator_verified_at"] = stamp
+            artifact.metadata["handoff_id"] = handoff_id
+            artifact.provenance["handoff_id"] = handoff_id
+            report = record.get("report") or {**record.get("challenge", {}), "solver": "human-operator", "outcome": "solved", "handoff_id": handoff_id}
+            artifact.metadata.setdefault("challenge", safe_report(report))
+            artifact.provenance.setdefault("challenge", safe_report(report))
+        return artifact
+
+    def _open(self, url: str, mode: str, max_chars: int, discovered_from: Optional[str]) -> Artifact:
         try:
             safe_url = normalize_public_http_url(url)
         except ValueError as exc:
@@ -288,6 +556,19 @@ class IraLens:
         if mode in ("auto", "source") and source is not None:
             try:
                 artifact = source.read_url(safe_url, self._context)
+            except errors.HumanVerificationRequiredError as exc:
+                handoff_id = exc.handoff_id
+
+                def resume() -> Artifact:
+                    navigation = self.engine().resume_challenge(handoff_id)
+                    after = getattr(source, "read_after_handoff", None)
+                    if callable(after):
+                        result = after(safe_url, self._context, navigation)
+                    else:
+                        result = source.read_url(safe_url, self._context)
+                    return self._mark_handoff_artifact(result, handoff_id)
+
+                artifact = self._pause(exc, resume)
             except errors.OperationUnsupportedError:
                 if mode == "source":
                     raise
@@ -305,8 +586,12 @@ class IraLens:
             web = get_source("web")
             assert isinstance(web, WebSource)
             web_mode = "browser" if mode == "browser" else ("static" if mode == "static" else "auto")
-            artifact = web.read_url(safe_url, self._context, mode=web_mode,
-                                    max_chars=max(1, int(max_chars)))
+            budget = max(1, int(max_chars))
+            try:
+                artifact = web.read_url(safe_url, self._context, mode=web_mode, max_chars=budget)
+            except errors.HumanVerificationRequiredError as exc:
+                handoff_id = exc.handoff_id
+                artifact = self._pause(exc, lambda: self._resume_read(web, safe_url, budget, handoff_id))
 
         if discovered_from:
             artifact.discovered_from = discovered_from
@@ -432,18 +717,43 @@ class IraLens:
         from .settings import Settings
 
         engine_health = self._engine_handle().health()
-        pdf_health = pdf_capabilities(ocr_enabled=Settings.from_config(self.config).pdf_ocr_enabled)
-        return {"browser": engine_health, "pdf": pdf_health,
-                "sources": self.source_status(),
-                "providers": self.providers_status()}
+        settings = Settings.from_config(self.config)
+        pdf_health = pdf_capabilities(ocr_enabled=settings.pdf_ocr_enabled)
+        policy = self._policy()
+        reported = self._engine_handle().handoff_status() if hasattr(self._engine_handle(), "handoff_status") else {}
+        supported = reported.get("supported") if isinstance(reported, dict) else None
+        handoff = {"supported": supported, "available": engine_health.get("status") == "ok" and supported is True,
+                   "mode": policy.mode, "enabled": policy.mode == "ask", "timeout_seconds": policy.timeout,
+                   "screenshot": reported.get("screenshot", "dom") if supported else None, "pixel_perfect": False,
+                   "note": ("captures visible page text, controls and images; cross-origin iframe content is not rendered; "
+                            "no automatic solving, and only captcha/bot_challenge are eligible" if supported else
+                            "the selected engine has not confirmed human handoff support")}
+        return {"browser": engine_health, "pdf": pdf_health, "human_handoff": handoff,
+                "sources": self.source_status(), "providers": self.providers_status()}
 
     # ---------------------------------------------------------------- browser
-    def navigate(self, url: str, wait_until: str = "load") -> Any:
+    def navigate(self, url: str, wait_until: str = "load", *, handoff: Optional[str] = None,
+                 handoff_timeout: Optional[float] = None,
+                 handoff_callback: Optional[Callable[[errors.HumanVerificationRequiredError], Any]] = None,
+                 handoff_wait: Optional[bool] = None) -> Any:
+        policy = self._policy(handoff, handoff_timeout, handoff_callback, handoff_wait)
+        return self._run_handoff(lambda: self._navigate(url, wait_until), policy)
+
+    def _navigate(self, url: str, wait_until: str) -> Any:
         try:
             safe_url = normalize_public_http_url(url)
         except ValueError as exc:
             raise errors.SecurityBlockedError("URL rejected by the security policy") from exc
-        result = self.engine().navigate(safe_url, wait_until=wait_until)
+        options = self._context_handoff()
+        try:
+            if options["handoff"] == "ask":
+                result = self.engine().navigate(safe_url, wait_until=wait_until, handoff="ask",
+                                                 handoff_timeout=options["handoff_timeout"])
+            else:
+                result = self.engine().navigate(safe_url, wait_until=wait_until, handoff="off")
+        except errors.HumanVerificationRequiredError as exc:
+            handoff_id = exc.handoff_id
+            result = self._pause(exc, lambda: self.engine().resume_challenge(handoff_id))
         current = self.engine().current_url_title()
         self.session.record_open(
             current.get("url") or safe_url, title=current.get("title", ""),
@@ -535,8 +845,13 @@ class IraLens:
     def cookies_get(self) -> Any:
         return self.engine().cookies_get()
 
-    def cookies_set(self, name: str, value: str, domain: str = "", path: str = "/") -> Any:
-        return self.engine().cookies_set(name, value, domain, path)
+    def cookies_set(self, name: str, value: str, domain: str = "", path: str = "/", *,
+                    secure: Optional[bool] = None, http_only: Optional[bool] = None,
+                    same_site: Optional[str] = None, expires: Optional[int] = None) -> Any:
+        if secure is None and http_only is None and same_site is None and expires is None:
+            return self.engine().cookies_set(name, value, domain, path)
+        return self.engine().cookies_set(name, value, domain, path, secure=secure, http_only=http_only,
+                                         same_site=same_site, expires=expires)
 
     def cookies_clear(self) -> Any:
         return self.engine().cookies_clear()
@@ -545,7 +860,12 @@ class IraLens:
         return self.engine().storage_state()
 
     def set_storage_state(self, state: Dict[str, Any]) -> Any:
-        return self.engine().set_storage_state(state)
+        result = self.engine().set_storage_state(state)
+        if self.session is not None:
+            state = self.engine().storage_state()
+            if isinstance(state, dict) and state:
+                self.session.save_engine_state(state)
+        return result
 
     def network_log(self) -> Any:
         return self.engine().network_log()
@@ -579,6 +899,18 @@ class IraLens:
         self.config.set(key, value)
 
     def close(self) -> None:
+        with self._handoff_lock:
+            ids = list(self._handoff_operations)
+        for handoff_id in ids:
+            try:
+                if self.challenge_store.get(handoff_id).get("status") == PENDING:
+                    self.challenge_store.abort(handoff_id)
+            except Exception:
+                pass
+        with self._handoff_lock:
+            operations = list({id(op): op for op in self._handoff_operations.values()}.values())
+        for operation in operations:
+            operation.done.wait(0.5)
         if self._engine is not None:
             self._engine.close()
             self._engine = None

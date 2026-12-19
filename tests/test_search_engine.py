@@ -71,7 +71,7 @@ def test_captcha_is_not_retried_but_transient_is(tmp_path):
     captcha = FakeBackend("duckduckgo", error=SourceUnavailableError("blocked", detail="unusual traffic captcha"))
     flaky = FakeBackend("bing", hits=GOOD, errors_then_hits=2)
     engine = make_engine(tmp_path, [captcha, flaky], search_engines=("duckduckgo", "bing"),
-                         search_min_engines=1, retry_max_attempts=3)
+                         search_min_engines=1, retry_max_attempts=3, search_provider_retries={"bing": 3})
     resp = engine.search("q", options=SearchOptions(reformulate=False, cache="bypass"))
     assert len(captcha.calls) == 1            # no retry on a block signal
     assert len(flaky.calls) == 3              # two transient failures, then success
@@ -233,13 +233,14 @@ def test_default_chain_uses_no_public_searx_and_includes_official_api_and_paid_o
     # an engine whose optional prerequisite is missing is "not configured",
     # not "failing".
     assert Settings().search_engines == (
-        "duckduckgo", "bing", "mojeek", "marginalia", "mwmbl",
+        "bing", "mwmbl", "brave-web", "marginalia", "duckduckgo",
         "wikipedia", "semantic-search")
 
     engine = SearchEngine(Settings(), backends=build_backends())
     chain, readiness = engine.resolve_chain_with_readiness()
-    assert chain[:6] == ["duckduckgo", "bing", "mojeek", "marginalia",
-                         "mwmbl", "wikipedia"]
+    assert chain[:6] == ["bing", "mwmbl", "brave-web", "marginalia",
+                         "duckduckgo", "wikipedia"]
+    assert "mojeek" not in chain and "google-web" not in chain
     assert "semantic-search" in readiness
     if shutil.which("mcporter"):
         assert "semantic-search" in chain
@@ -253,7 +254,7 @@ def test_default_chain_uses_no_public_searx_and_includes_official_api_and_paid_o
     private = SearchEngine(Settings(searxng_instances=("http://searxng:8080",)),
                            backends=build_backends())
     pchain, _ = private.resolve_chain_with_readiness()
-    assert pchain[:2] == ["duckduckgo", "searxng"]
+    assert pchain[:2] == ["searxng", "bing"]
 
     paid = SearchEngine(Settings(backup_search_provider="serper", backup_search_api_key="secret"),
                         backends=build_backends())

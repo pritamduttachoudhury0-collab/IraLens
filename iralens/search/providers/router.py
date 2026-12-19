@@ -27,7 +27,7 @@ The router only ORDERS names; running them is the existing chain machinery
 """
 from __future__ import annotations
 
-from typing import Dict, List, Optional, Sequence
+from typing import Any, Dict, List, Optional, Sequence
 
 from .base import NATIVE, ProviderSpec, QueryShape
 from .quota import QuotaTracker
@@ -36,10 +36,11 @@ from .registry import ProviderRegistry
 
 class Router:
     def __init__(self, registry: ProviderRegistry, quota: QuotaTracker,
-                 *, enabled: bool = True) -> None:
+                 *, enabled: bool = True, breaker: Optional[Any] = None) -> None:
         self.registry = registry
         self.quota = quota
         self.enabled = enabled
+        self.breaker = breaker
 
     # ----------------------------------------------------------- ordering
     def order(self, chain: Sequence[str], shape: QueryShape) -> List[str]:
@@ -68,6 +69,15 @@ class Router:
         record = self.registry.get(name)
         spec: Optional[ProviderSpec] = record.spec if record else None
         score = 0.0
+        if self.breaker is not None:
+            try:
+                state = self.breaker.state(name)
+                if state == "open":
+                    score -= 100.0
+                elif state == "half_open":
+                    score -= 1.0
+            except Exception:  # pragma: no cover - optional/custom breaker
+                pass
         if spec is None:
             return score
         if spec.reserved_for_hard_queries:
@@ -79,7 +89,7 @@ class Router:
         # is conserved on easy ones, where the unlimited keyless floor leads.
         if spec.kind == "free_tier":
             score += 3.0 if shape.hard else -2.0
-        elif spec.kind == "keyless" and spec.general:
+        elif spec.kind in ("keyless", "self_hosted") and spec.general:
             score += 1.0 if not shape.hard else 0.0
         caps = spec.capabilities
         if shape.site and caps.site == NATIVE:

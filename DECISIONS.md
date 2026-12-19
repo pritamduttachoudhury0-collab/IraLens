@@ -210,6 +210,16 @@ Operators still need TLS, high-entropy keys, and network controls.
 
 ## Browser engine
 
+**Human verification is an explicit pause, never an automatic bypass.**
+`handoff=ask` pauses only on a detected CAPTCHA or bot-check interstitial. The
+public handoff ID, screenshot path, challenge, hint and expiration are safe to
+show; operator answers and cookies live separately in owner-only files and are
+consumed on resume. The original session is reused, and a fresh read must
+succeed before provenance says `read_after_operator_verification_at`. The
+default is `ask` (`on` is an alias); explicit `off` disables handoff, and
+access denials/authentication never hand off. The legacy paid solver remains
+independently opt-in and is used when handoff is off.
+
 **Internally vendored browser subsystem, zero runtime binary downloads.**
 Core Obscura crates (`obscura-ssrf`, `obscura-dom`, `obscura-net`,
 `obscura-js`, `obscura-browser`, `obscura-mcp`, `obscura-cli`, `obscura` at
@@ -265,15 +275,14 @@ capability report distinguishes *requested*, *supported* and *applied*, and
 the optional back ends (TLS impersonation, CAPTCHA solving) are reported as
 unavailable when they are not installed or configured, rather than assumed.
 
-**Challenges are answered by a human's own service, or not at all.** A
-JavaScript interstitial is handled by doing what a browser does: run the
+**Challenges are answered by a human or their own service, or not at all.**
+A JavaScript interstitial is handled by doing what a browser does: run the
 page's script, wait for the clearance cookie, fetch again. An interactive
-CAPTCHA is a puzzle for a person, so IraLens hands it to a solving service
-the operator configured with their own account and API key, and enters the
-answer the way a browser would. Without such a service the challenge is
-reported as a typed `verification_required` error — never returned as if it
-were content, and never retried through another transport, because a second
-render cannot complete an interactive check.
+CAPTCHA is a puzzle for a person, so handoff pauses for the operator by
+default. With handoff off, a separately configured service can enter an answer
+using the operator's own account and API key. Without either, the challenge
+is reported as a typed `verification_required` error — never returned as if
+it were content, and never retried through another transport to bypass it.
 
 **A challenge page is not content.** This rule is unchanged, and it now
 applies to the browser tier as well as the static reader: a page that

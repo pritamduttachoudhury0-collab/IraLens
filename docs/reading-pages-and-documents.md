@@ -35,7 +35,15 @@ print(page.title, page.content[:200], page.metadata.get("truncated"))
 ```
 
 MCP: the `read` tool takes `url`, optional `mode` (`auto` / `static` /
-`browser`), and `max_chars`.
+`browser`), `max_chars`, and optional `handoff` (`ask` / `on` / `off`). The
+default is `ask` (`on` is an alias); it returns
+`human_verification_required` as a non-error MCP pause, with a handoff ID,
+owner-only screenshot path, challenge, resume hint and expiry. `challenge_status`,
+`challenge_resolve` (answer or done), and `challenge_abort` manage it. The
+original MCP server process must remain alive. A successful refetch in the same
+session sets `read_after_operator_verification_at`; unsuccessful verification
+still raises `verification_required` and is never returned as content. Set
+`handoff` to `off` to disable the pause.
 
 ## Titles and main-content selection
 

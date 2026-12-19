@@ -12,8 +12,10 @@ Upstream source revision: `bd9529418b7fa975b50eabeac415cfaaa865a588` (Apache-2.0
 
 from __future__ import annotations
 
+import base64
 import datetime
 import json
+import math
 import os
 import re
 import shutil
@@ -30,14 +32,19 @@ from typing import Any, Dict, List, Optional, Tuple
 from ...errors import (
     EngineUnavailableError,
     ExtractionError,
+    HumanVerificationRequiredError,
+    InvalidInputError,
     OperationTimeoutError,
     PageUnavailableError,
     SecurityBlockedError,
+    SessionStateError,
     VerificationRequiredError,
 )
 from ...extract import looks_like_pdf, pdf_to_text
+from ...handoff import ABORTED, DEFAULT_HANDOFF_MODE, DEFAULT_HANDOFF_TIMEOUT, PENDING, RESOLVED, SUCCEEDED, TIMED_OUT, normalize_handoff_mode, safe_report
 from . import captcha as captcha_mod
 from .cookies import CookieJar
+from .screenshot import DOM_CAPTURE_JS, MAX_IMAGE_BYTES, from_html, render_screenshot
 from .ssrf import allow_private_network, validate_navigation_url
 from .stealth import StealthProfile, load_or_create_profile
 from .transport import (
@@ -352,7 +359,7 @@ class NavigationOutcome:
         if self.warnings:
             out["warnings"] = list(self.warnings)
         if self.challenge:
-            out["challenge"] = dict(self.challenge)
+            out["challenge"] = safe_report(self.challenge) if self.challenge.get("solver") == "human-operator" else dict(self.challenge)
         return out
 
 
@@ -398,6 +405,8 @@ class ObscuraBrowserContext:
         captcha_api_key: Optional[str] = None,
         captcha_timeout: float = DEFAULT_CAPTCHA_TIMEOUT_SECONDS,
         challenge_wait_seconds: float = DEFAULT_CHALLENGE_WAIT_SECONDS,
+        handoff: str = DEFAULT_HANDOFF_MODE,
+        handoff_timeout: float = DEFAULT_HANDOFF_TIMEOUT,
     ) -> None:
         self.stealth = bool(stealth)
         self.user_agent = user_agent or DEFAULT_USER_AGENT
@@ -406,6 +415,15 @@ class ObscuraBrowserContext:
         self.allow_private = allow_private
         self.allow_file = allow_file
         self.challenge_wait_seconds = float(challenge_wait_seconds)
+        try:
+            self.handoff = normalize_handoff_mode(handoff)
+        except ValueError:
+            self.handoff = DEFAULT_HANDOFF_MODE
+        seconds = float(handoff_timeout)
+        if not math.isfinite(seconds) or seconds < 0:
+            raise InvalidInputError("handoff timeout must be a finite non-negative number")
+        self.handoff_timeout = seconds
+        self.human_solver = captcha_mod.HumanSolver(timeout=self.handoff_timeout)
         self.cookie_jar = CookieJar()
         # origin -> {key: value}
         self.local_storage: Dict[str, Dict[str, str]] = {}
@@ -502,6 +520,8 @@ class ObscuraNativeEngine:
         captcha_api_key: Optional[str] = None,
         captcha_timeout: float = DEFAULT_CAPTCHA_TIMEOUT_SECONDS,
         challenge_wait_seconds: float = DEFAULT_CHALLENGE_WAIT_SECONDS,
+        handoff: str = DEFAULT_HANDOFF_MODE,
+        handoff_timeout: float = DEFAULT_HANDOFF_TIMEOUT,
     ) -> None:
         self._lock = threading.RLock()
         self.context = ObscuraBrowserContext(
@@ -515,6 +535,8 @@ class ObscuraNativeEngine:
             captcha_api_key=captcha_api_key,
             captcha_timeout=captcha_timeout,
             challenge_wait_seconds=challenge_wait_seconds,
+            handoff=handoff,
+            handoff_timeout=handoff_timeout,
         )
         self._tabs: Dict[str, BrowserTab] = {}
         self._tab_counter = 1
@@ -522,6 +544,9 @@ class ObscuraNativeEngine:
         self._tabs[first_id] = BrowserTab(first_id, self.context)
         self._active_tab_id = first_id
         self._closed = False
+        self._human_handoffs: Dict[str, Tuple[BrowserTab, captcha_mod.ChallengeInfo]] = {}
+        self._human_resumes: Dict[str, str] = {}
+        self._human_results: Dict[str, NavigationOutcome] = {}
 
     @property
     def active_tab(self) -> BrowserTab:
@@ -802,6 +827,45 @@ class ObscuraNativeEngine:
             # operator money for nothing.
             return ({}, None)
 
+        if depth > 0 and tab.tab_id in self._human_resumes:
+            handoff_id = self._human_resumes[tab.tab_id]
+            info.solver = "human-operator"
+            info.outcome = captcha_mod.OUTCOME_FAILED
+            info.note = "the page still requires verification after operator resolution"
+            report = info.to_dict()
+            report["handoff_id"] = handoff_id
+            return (report, None)
+
+        # Human handoff takes priority over automatic interstitial waiting and
+        # paid services, but never applies to authentication or access refusals.
+        if self.context.handoff == "ask" and depth == 0 and info.confident and (info.is_captcha or info.is_interstitial):
+            solver = self.context.human_solver
+            previous = solver._pending.get(info.page_url)
+            if previous and previous in self._human_handoffs and self._human_handoffs[previous][0] is not tab:
+                solver._pending.pop(info.page_url, None)
+            solver.timeout = self.context.handoff_timeout
+            solver.screenshot = lambda: self._capture_challenge_screenshot(tab, html)
+            try:
+                token = solver.solve(info)
+            except HumanVerificationRequiredError as exc:
+                self._human_handoffs[exc.handoff_id] = (tab, info)
+                raise
+            except captcha_mod.SolverError as exc:
+                info.solver = solver.name
+                info.outcome = captcha_mod.OUTCOME_FAILED
+                info.note = str(exc)
+                return (info.to_dict(), None)
+            # Direct in-process users can opt into a blocking HumanSolver.
+            handoff_id = solver._pending.get(info.page_url, "")
+            report, refreshed = self._human_resolution(tab, info, token=token, handoff_id=handoff_id, depth=depth)
+            if handoff_id:
+                solver.store.finish(handoff_id, success=refreshed is not None,
+                                    note=str(report.get("note") or ""), report=report)
+                if refreshed is not None:
+                    self._human_handoffs[handoff_id] = (tab, info)
+                    self._human_results[handoff_id] = refreshed
+            return report, refreshed
+
         # 1. A JavaScript interstitial. There is no puzzle to solve: the
         #    page's own script computes a clearance cookie and reloads. The
         #    right move is to wait for that and fetch the page again.
@@ -821,16 +885,16 @@ class ObscuraNativeEngine:
         #    hands the puzzle to the operator's own solving service and
         #    enters the answer the way a browser would.
         if info.is_captcha and depth == 0:
-            solver = self.context.solver
-            info.solver = solver.name
-            if not solver.available:
+            paid_solver = self.context.solver
+            info.solver = paid_solver.name
+            if not paid_solver.available:
                 info.note = (
                     "an interactive CAPTCHA is present and no solving service "
                     "is configured"
                 )
                 return (info.to_dict(), None)
             try:
-                token = solver.solve(info)
+                token = paid_solver.solve(info)
             except captcha_mod.SolverError as exc:
                 info.outcome = captcha_mod.OUTCOME_FAILED
                 info.note = str(exc)
@@ -852,6 +916,163 @@ class ObscuraNativeEngine:
             return (info.to_dict(), None)
 
         return (info.to_dict(), None)
+
+    def _fetch_screenshot_image(self, url: str) -> bytes:
+        if not url.startswith(("http://", "https://")):
+            return b""
+        _, status, content_type, body, _ = self._fetch_http(
+            url, timeout=3.0, resource_type="image", referer=self.active_tab.current_url,
+        )
+        if status >= 400 or len(body) > MAX_IMAGE_BYTES:
+            return b""
+        if not (content_type or "").lower().startswith("image/") and not body.startswith((b"\x89PNG", b"\xff\xd8", b"GIF8", b"RIFF")):
+            return b""
+        return body
+
+    def _capture_challenge_screenshot(self, tab: BrowserTab, html: str = "") -> Tuple[bytes, List[str]]:
+        try:
+            raw = tab.isolate.eval(DOM_CAPTURE_JS, timeout_sec=5.0)
+            capture = json.loads(raw) if isinstance(raw, str) else raw
+            if not isinstance(capture, dict) or (not capture.get("items") and html):
+                capture = from_html(html)
+        except Exception:
+            capture = from_html(html)
+        return render_screenshot(capture, page_url=tab.current_url, fetch_image=self._fetch_screenshot_image)
+
+    def _human_resolution(self, tab: BrowserTab, info: captcha_mod.ChallengeInfo, *, token: str,
+                          handoff_id: str, depth: int) -> Tuple[Dict[str, Any], Optional["NavigationOutcome"]]:
+        info.solver = "human-operator"
+        if token:
+            try:
+                raw = tab.isolate.eval(captcha_mod.token_injection_script(token, info, human=True), timeout_sec=10.0)
+                entry = json.loads(raw) if isinstance(raw, str) else raw
+                if not isinstance(entry, dict) or not (entry.get("placed") or entry.get("callback")):
+                    info.outcome = captcha_mod.OUTCOME_FAILED
+                    info.note = "the human answer could not be entered into the page"
+                    report = info.to_dict()
+                    report["handoff_id"] = handoff_id
+                    return (report, None)
+            except Exception:
+                info.outcome = captcha_mod.OUTCOME_FAILED
+                info.note = "the human answer could not be entered into the page"
+                report = info.to_dict()
+                report["handoff_id"] = handoff_id
+                return (report, None)
+        self._human_resumes[tab.tab_id] = handoff_id
+        try:
+            if token:
+                # Allow a page callback/form to set its own clearance cookie
+                # before refetching; we never create or forge one ourselves.
+                state = tab.isolate.eval("JSON.stringify({setCookies: __iralens_host_state.setCookieQueue.splice(0)})", timeout_sec=5.0)
+                self._sync_tab_from_v8_state(tab, json.loads(state) if isinstance(state, str) else (state or {}))
+            refreshed = self.navigate(tab.current_url, timeout=30.0, _depth=depth + 1)
+        except VerificationRequiredError as exc:
+            info.outcome = captcha_mod.OUTCOME_FAILED
+            info.note = "the page still requires verification after operator resolution"
+            report = info.to_dict()
+            report["handoff_id"] = handoff_id
+            if isinstance(exc.verdict, dict):
+                report.update({k: v for k, v in exc.verdict.items() if k not in ("solver", "outcome", "note", "handoff_id")})
+            return (report, None)
+        except Exception as exc:
+            info.outcome = captcha_mod.OUTCOME_FAILED
+            info.note = f"the page could not be refetched after operator resolution ({type(exc).__name__})"
+            report = info.to_dict()
+            report["handoff_id"] = handoff_id
+            return (report, None)
+        finally:
+            self._human_resumes.pop(tab.tab_id, None)
+        if not refreshed.ok:
+            info.outcome = captcha_mod.OUTCOME_FAILED
+            info.note = f"the page returned HTTP {refreshed.status_code} after operator resolution"
+            report = info.to_dict()
+            report["handoff_id"] = handoff_id
+            return (report, None)
+        info.outcome = captcha_mod.OUTCOME_SOLVED
+        info.note = "the page was refetched after operator verification"
+        report = info.to_dict()
+        report.update(handoff_id=handoff_id, read_after_operator_verification_at=_utc_now_iso())
+        return (report, refreshed)
+
+    def pause_handoff(self, challenge: Dict[str, Any], html: str = "", *,
+                      handoff_timeout: Optional[float] = None) -> None:
+        """Present a static-detected wall when the browser saw different HTML."""
+        with self._lock:
+            tab = self.active_tab
+            info = captcha_mod.ChallengeInfo(
+                kind=str(challenge.get("kind") or ""), provider=str(challenge.get("provider") or ""),
+                marker=str(challenge.get("marker") or ""), page_url=str(challenge.get("page_url") or tab.current_url),
+                http_status=challenge.get("http_status") if isinstance(challenge.get("http_status"), int) else None,
+                sitekey=captcha_mod.extract_sitekey(html), callback=captcha_mod.extract_callback(html),
+                confident=True, outcome=captcha_mod.OUTCOME_DETECTED,
+            )
+            solver = self.context.human_solver
+            if handoff_timeout is not None:
+                seconds = float(handoff_timeout)
+                if not math.isfinite(seconds) or seconds < 0:
+                    raise InvalidInputError("handoff timeout must be a finite non-negative number")
+                solver.timeout = seconds
+            else:
+                solver.timeout = self.context.handoff_timeout
+            previous = solver._pending.get(info.page_url)
+            if previous and previous in self._human_handoffs and self._human_handoffs[previous][0] is tab:
+                record = solver.store.get(previous)
+                if record.get("status") == PENDING:
+                    raise solver.store.error(record)
+            if html:
+                screenshot, warnings = render_screenshot(from_html(html), page_url=info.page_url,
+                                                        fetch_image=self._fetch_screenshot_image)
+                error = solver.pause(info, screenshot=screenshot, warnings=warnings)
+            else:
+                screenshot, warnings = self._capture_challenge_screenshot(tab)
+                error = solver.pause(info, screenshot=screenshot, warnings=warnings)
+            self._human_handoffs[error.handoff_id] = (tab, info)
+            raise error
+
+    def resume_challenge(self, handoff_id: str) -> "NavigationOutcome":
+        """Consume an operator response and refetch in the original tab/session."""
+        with self._lock:
+            if handoff_id not in self._human_handoffs:
+                raise SessionStateError("handoff is not active in this browser session",
+                                        hint="keep the original read/research process running")
+            tab, info = self._human_handoffs[handoff_id]
+            solver = self.context.human_solver
+            record = solver.store.get(handoff_id)
+            if record.get("status") == PENDING:
+                raise InvalidInputError("challenge is still pending; resolve it or abort it first")
+            if record.get("status") in (ABORTED, TIMED_OUT):
+                raise solver.store.fallback(record)
+            if record.get("status") == SUCCEEDED and handoff_id in self._human_results:
+                self._active_tab_id = tab.tab_id
+                return self._human_results[handoff_id]
+            if record.get("status") not in (RESOLVED, SUCCEEDED):
+                raise solver.store.fallback(record)
+            response = solver.store.consume(handoff_id)
+            if response.get("cookies") is not None:
+                self.context.cookie_jar.load_dicts(response["cookies"])
+            if isinstance(response.get("storage_state"), dict):
+                self.dispatch_tool("browser_set_storage_state", {"state": response["storage_state"]})
+            old_tab = self._active_tab_id
+            self._active_tab_id = tab.tab_id
+            report, refreshed = self._human_resolution(tab, info, token=str(response.get("answer") or ""),
+                                                       handoff_id=handoff_id, depth=0)
+            if refreshed is None:
+                self._active_tab_id = old_tab
+            if refreshed is None:
+                solver.store.finish(handoff_id, success=False, note=str(report.get("note") or ""), report=report)
+                raise VerificationRequiredError(
+                    "the site still requires interactive verification",
+                    hint="try a different source; the human handoff did not clear this challenge",
+                    detail=str(report.get("note") or "human verification did not complete"),
+                    verdict=captcha_mod.verdict_from_dict(report), url=tab.current_url,
+                )
+            refreshed.challenge = report
+            tab.last_navigation = refreshed
+            self._human_results[handoff_id] = refreshed
+            solver.store.finish(handoff_id, success=True, report=report)
+            self.context.persist_storage()
+            solver._pending.pop(info.page_url, None)
+            return refreshed
 
     def _await_interstitial(
         self, tab: BrowserTab, *, depth: int
@@ -942,6 +1163,37 @@ class ObscuraNativeEngine:
         )
 
     def navigate(
+        self,
+        url: str,
+        *,
+        wait_until: str = "load",
+        timeout: float = 30.0,
+        method: str = "GET",
+        body: Optional[bytes] = None,
+        _record_history: bool = True,
+        _depth: int = 0,
+        handoff: Optional[str] = None,
+        handoff_timeout: Optional[float] = None,
+    ) -> NavigationOutcome:
+        with self._lock:
+            previous = self.context.handoff, self.context.handoff_timeout
+            if handoff is not None:
+                try:
+                    self.context.handoff = normalize_handoff_mode(handoff)
+                except ValueError as exc:
+                    raise InvalidInputError(str(exc)) from exc
+            if handoff_timeout is not None:
+                seconds = float(handoff_timeout)
+                if not math.isfinite(seconds) or seconds < 0:
+                    raise InvalidInputError("handoff timeout must be a finite non-negative number")
+                self.context.handoff_timeout = seconds
+            try:
+                return self._navigate(url, wait_until=wait_until, timeout=timeout, method=method, body=body,
+                                      _record_history=_record_history, _depth=_depth)
+            finally:
+                self.context.handoff, self.context.handoff_timeout = previous
+
+    def _navigate(
         self,
         url: str,
         *,
@@ -1177,8 +1429,34 @@ class ObscuraNativeEngine:
                 if not url:
                     raise ValueError("Missing 'url' parameter")
                 wait_until = str(params.get("wait_until") or params.get("waitUntil") or "load")
-                outcome = self.navigate(url, wait_until=wait_until, timeout=timeout)
+                handoff = params.get("handoff")
+                handoff_timeout = params.get("handoff_timeout")
+                outcome = self.navigate(url, wait_until=wait_until, timeout=timeout,
+                                        handoff=str(handoff) if handoff is not None else None,
+                                        handoff_timeout=float(handoff_timeout) if handoff_timeout is not None else None)
                 return outcome.to_dict()
+
+            if name == "browser_challenge_pause":
+                raw_challenge = params.get("challenge")
+                self.pause_handoff(raw_challenge if isinstance(raw_challenge, dict) else {},
+                                   str(params.get("html") or ""),
+                                   handoff_timeout=float(params["handoff_timeout"]) if params.get("handoff_timeout") is not None else None)
+                return {}
+
+            if name == "browser_challenge_resume":
+                return self.resume_challenge(str(params.get("handoff_id") or "")).to_dict()
+
+            if name == "browser_screenshot":
+                tab = self.active_tab
+                raw = tab.isolate.eval(DOM_CAPTURE_JS, timeout_sec=5.0)
+                capture = json.loads(raw) if isinstance(raw, str) else raw
+                if not isinstance(capture, dict):
+                    capture = {}
+                width = max(1, min(2000, int(params.get("width") or 960)))
+                height = max(1, min(2000, int(params.get("height") or 720)))
+                png, _ = render_screenshot(capture, page_url=tab.current_url, width=width, height=height,
+                                           fetch_image=self._fetch_screenshot_image)
+                return {"type": "image", "mimeType": "image/png", "data": base64.b64encode(png).decode("ascii")}
 
             if name in (
                 "browser_snapshot",

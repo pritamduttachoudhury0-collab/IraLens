@@ -25,24 +25,30 @@ import urllib.parse
 from typing import Any, Dict, List, Optional, Tuple
 
 from ... import security
-from ...errors import SourceUnavailableError
+from ...errors import ExtractionError, SourceUnavailableError
 from ...fetch import fetch_url_text
 from ...config import state_dir
+from ...provider_policy import budget_exhausted, budget_scope, provider_timeout, remaining_search_seconds
 from ...reliability import PersistentCircuitBreaker, classify_block, failure_kind
 from ...search.schema import SearchFilters, SearchHit
 from ...settings import Settings
 from .base import EMULATED, NATIVE, POST, SearchBackend
 
 
-def parse_response(payload: Any) -> List[Dict[str, str]]:
-    """Normalize a SearXNG JSON document to hits (title/url/snippet/published).
-
-    Pure function: no I/O, no state. Malformed payloads yield [].
-    """
+def parse_response(payload: Any, *, strict: bool = False) -> List[Dict[str, str]]:
+    """Normalize SearXNG JSON; strict mode distinguishes drift from empty."""
     if not isinstance(payload, dict):
+        if strict:
+            raise ExtractionError("searxng response layout changed", detail="layout_changed:invalid_json_shape")
+        return []
+    if payload.get("error"):
+        if strict:
+            raise SourceUnavailableError("searxng reported a provider error", detail="provider_error")
         return []
     results = payload.get("results")
     if not isinstance(results, list):
+        if strict:
+            raise ExtractionError("searxng response layout changed", detail="layout_changed:missing_results")
         return []
     hits: List[Dict[str, str]] = []
     for item in results:
@@ -55,6 +61,10 @@ def parse_response(payload: Any) -> List[Dict[str, str]]:
         snippet = str(item.get("content") or item.get("snippet") or "").strip()
         published = str(item.get("publishedDate") or item.get("published") or "").strip()
         hits.append({"title": title, "url": url, "snippet": snippet, "published": published})
+    if strict and results and not hits:
+        raise ExtractionError("searxng result item layout changed", detail="layout_changed:invalid_items")
+    if strict and not hits and payload.get("unresponsive_engines"):
+        raise SourceUnavailableError("searxng upstream engines did not respond", detail="upstream_failed")
     return hits
 
 
@@ -81,7 +91,17 @@ class SearxngBackend(SearchBackend):
         parts = urllib.parse.urlsplit(instance)
         host = (parts.hostname or "").lower()
         port = parts.port or (443 if parts.scheme == "https" else 80)
-        return f"searxng:{host}:{port}"
+        path = parts.path.rstrip("/")
+        return f"searxng:{host}:{port}{path}"
+
+    @staticmethod
+    def _display_instance(instance: str) -> str:
+        try:
+            parts = urllib.parse.urlsplit(instance)
+            host = parts.hostname or ""
+            return f"{host}:{parts.port}" if parts.port else host
+        except ValueError:
+            return "invalid-instance"
 
     def _health_store(self, cooldown_seconds: float) -> PersistentCircuitBreaker:
         if self._persistent_health is None:
@@ -108,8 +128,10 @@ class SearxngBackend(SearchBackend):
             cooling = {k for k, until in self._cooldown_until.items() if until > now}
         order = list(instances[start:]) + list(instances[:start])
         health = self._persistent_health
+        # Do not claim a probe for every candidate: only the instance actually
+        # contacted should get a half-open lease.
         return [i for i in order if i not in cooling and
-                (health is None or health.allow(self._health_key(i)))]
+                (health is None or health.state(self._health_key(i)) != "open")]
 
     def _record_failure(self, instance: str, cooldown_seconds: float,
                         kind: str = "unavailable") -> None:
@@ -137,7 +159,10 @@ class SearxngBackend(SearchBackend):
                *, offset: int = 0) -> List[SearchHit]:
         settings = Settings.from_config(getattr(context, "config", None))
         cooldown = float(settings.searxng_cooldown_seconds)
-        timeout = int(settings.searxng_timeout_seconds)
+        timeout = max(0.001, float(settings.searxng_timeout_seconds))
+        budget = provider_timeout(self.name, context)
+        timeout = min(timeout, budget)
+        deadline = time.monotonic() + budget
         instances = self._instances(settings)
         if not instances:
             raise SourceUnavailableError(
@@ -155,9 +180,19 @@ class SearxngBackend(SearchBackend):
             )
         errors: List[str] = []
         for instance in candidates:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                active = remaining_search_seconds()
+                if active is not None and active <= 0:
+                    raise budget_exhausted(budget_scope())
+                errors.append("provider budget exhausted")
+                break
+            if self._persistent_health is not None and not self._persistent_health.allow(self._health_key(instance)):
+                continue
             url = self._build_url(instance, query, filters, limit, offset)
             try:
-                text = fetch_url_text(url, timeout=timeout,
+                text = fetch_url_text(url, timeout=max(0.001, min(timeout, remaining)),
+                                      deadline_seconds=max(0.001, min(timeout, remaining)),
                                       headers={"Accept": "application/json"},
                                       # A self-hosted instance on the LAN or on
                                       # 127.0.0.1 must be explicitly allowlisted
@@ -165,17 +200,25 @@ class SearxngBackend(SearchBackend):
                                       # this flag only consults that allowlist.
                                       allow_private_hosts=True)
             except Exception as exc:
-                self._record_failure(instance, cooldown, failure_kind(exc))
-                errors.append(f"{instance}: {exc}")
+                kind = failure_kind(exc)
+                self._record_failure(instance, cooldown, kind)
+                errors.append(f"{self._display_instance(instance)}: {getattr(exc, 'detail', '') or kind}")
                 continue
             try:
                 payload = json.loads(text)
-            except json.JSONDecodeError:
+            except (json.JSONDecodeError, TypeError):
                 block = classify_block(text)
-                self._record_failure(instance, cooldown, block or "unavailable")
-                errors.append(f"{instance}: non-json response ({block or 'not json'})")
+                kind = block or "layout_changed"
+                self._record_failure(instance, cooldown, kind)
+                errors.append(f"{self._display_instance(instance)}: {kind}")
                 continue
-            hits = parse_response(payload)
+            try:
+                hits = parse_response(payload, strict=True)
+            except (ExtractionError, SourceUnavailableError) as exc:
+                kind = failure_kind(exc)
+                self._record_failure(instance, cooldown, kind)
+                errors.append(f"{self._display_instance(instance)}: {getattr(exc, 'detail', '') or kind}")
+                continue
             self._record_success(instance)
             return [
                 SearchHit(title=h["title"], url=h["url"], snippet=h["snippet"][:400],
@@ -183,6 +226,8 @@ class SearxngBackend(SearchBackend):
                           published_at=h["published"] or None, query=query)
                 for i, h in enumerate(hits[: limit * 2])
             ]
+        if not errors:
+            errors.append("all_instances_cooling_down")
         hint = "pin reliable instances with IRALENS_SEARXNG_INSTANCES"
         blocked_private = []
         for instance in candidates:

@@ -58,10 +58,21 @@ class EvidenceSource:
     score_breakdown: Dict[str, float] = field(default_factory=dict)
     security_flags: List[str] = field(default_factory=list)
     read_status: str = "snippet_only"    # read | read_failed | snippet_only
+    operator_verified: bool = False
+    read_after_operator_verification_at: str = ""
+    handoff_id: str = ""
+    challenge: Dict[str, Any] = field(default_factory=dict)
 
     def to_dict(self) -> Dict[str, Any]:
         data = asdict(self)
         data.pop("content", None)        # page text lives in the trace, not the summary
+        if not self.operator_verified:
+            data.pop("operator_verified", None)
+            data.pop("read_after_operator_verification_at", None)
+        if not self.handoff_id:
+            data.pop("handoff_id", None)
+        if not self.challenge:
+            data.pop("challenge", None)
         return data
 
 
@@ -143,7 +154,9 @@ class ResearchReport:
                 lines.append(f"- {c['kind']}: {c['explanation']}")
         lines += ["", "Sources:"]
         for s in self.sources:
-            lines.append(f"[S{order[s['id']]}] {s['title']} — {s['url']} ({s['read_status']})")
+            stamp = s.get("read_after_operator_verification_at")
+            suffix = f"; human-operator verified {stamp}" if stamp else ""
+            lines.append(f"[S{order[s['id']]}] {s['title']} — {s['url']} ({s['read_status']}{suffix})")
         if self.limitations:
             lines += ["", "Limitations:"] + [f"- {x}" for x in self.limitations]
         return "\n".join(lines)

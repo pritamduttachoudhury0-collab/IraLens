@@ -8,9 +8,11 @@ from typing import Dict
 from .base import SearchBackend
 from .arxiv import ArxivBackend
 from .bing import BingBackend
+from .brave_web import BraveWebBackend
 from .crossref import CrossrefBackend
 from .duckduckgo import DuckDuckGoBackend
 from .github import GitHubSearchBackend
+from .google_web import GoogleWebBackend
 from .gdelt import GdeltBackend
 from .exa import ExaBackend
 from .mojeek import MojeekBackend
@@ -33,10 +35,10 @@ LEGACY_ALIASES: Dict[str, tuple] = {
 
 
 def build_backends() -> Dict[str, SearchBackend]:
-    # Mojeek is part of the default Settings.search_engines chain as a fallback
-    # general engine (see settings.py). It is registered here like every other
-    # backend; whether it runs is decided by the configured chain, not here.
+    # Mojeek and Google public HTML remain explicit opt-ins; Brave public
+    # HTML is an independent keyless default lane, separate from the keyed API.
     backends = (ExaBackend(), DuckDuckGoBackend(), SearxngBackend(), BingBackend(),
+                BraveWebBackend(), GoogleWebBackend(),
                 WikipediaBackend(), PaidSearchBackupBackend(), MojeekBackend(),
                 CrossrefBackend(), ArxivBackend(), StackExchangeBackend(),
                 GitHubSearchBackend(), GdeltBackend(),

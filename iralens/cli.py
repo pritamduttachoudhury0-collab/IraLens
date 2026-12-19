@@ -30,7 +30,8 @@ from typing import Any, List, Optional
 
 from . import __version__
 from .core import IraLens
-from .errors import IraLensError, SearchEnginesFailedError
+from .errors import HumanVerificationRequiredError, IraLensError, SearchEnginesFailedError
+from .handoff import HANDOFF_MODES, normalize_handoff_mode
 from .model import Artifact
 from .security import UNTRUSTED_NOTICE, public_message
 
@@ -101,7 +102,8 @@ def _search_output(results: Any) -> dict:
         return {"results": artifacts,
                 "outcomes": data.get("outcomes", []),
                 "no_results_reason": data.get("no_results_reason", ""),
-                "summary": data.get("summary", "")}
+                "summary": data.get("summary", ""),
+                "budget": data.get("budget", {})}
     return {"results": artifacts, "outcomes": [], "no_results_reason": "",
             "summary": ("the query named a page; it was read instead of searched"
                         if artifacts else "")}
@@ -149,6 +151,8 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--region", default=None, help="e.g. in-en")
     p.add_argument("--no-reformulate", action="store_true")
     p.add_argument("--cache", default="use", choices=["use", "bypass", "refresh"])
+    p.add_argument("--timeout", "--timeout-seconds", dest="timeout_seconds", type=float, default=None,
+                   help="provider-chain budget in seconds (capped by search_timeout_seconds)")
 
     p = sub.add_parser(parents=[json_flag], name="research", help="multi-round research: plan, search, read, evaluate, cite")
     p.add_argument("question")
@@ -156,17 +160,23 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--max-queries", type=int, default=None)
     p.add_argument("--min-sources", type=int, default=None)
     p.add_argument("--read-top", type=int, default=None, help="pages to read per round")
+    p.add_argument("--handoff", choices=HANDOFF_MODES, default=None, help="ask/on pauses CAPTCHA/bot challenges for a human (default); off disables it")
+    p.add_argument("--handoff-timeout", type=float, default=None, help="human handoff timeout in seconds (default 900)")
 
     p = sub.add_parser(parents=[json_flag], name="open", help="open any URL (specialized source when applicable, else browser/reader)")
     p.add_argument("url")
     p.add_argument("--mode", default="auto", choices=["auto", "browser", "static", "source"])
     p.add_argument("--max-chars", type=int, default=20000)
+    p.add_argument("--handoff", choices=HANDOFF_MODES, default=None, help="ask/on pauses CAPTCHA/bot challenges for a human (default); off disables it")
+    p.add_argument("--handoff-timeout", type=float, default=None, help="human handoff timeout in seconds (default 900)")
 
     p = sub.add_parser(parents=[json_flag], name="read", help="fast static read of a URL")
     p.add_argument("url")
     p.add_argument("--mode", default="static", choices=["auto", "static", "browser"])
     p.add_argument("--max-chars", type=int, default=20000,
                    help="content budget in characters (default 20000)")
+    p.add_argument("--handoff", choices=HANDOFF_MODES, default=None, help="ask/on pauses CAPTCHA/bot challenges for a human (default); off disables it")
+    p.add_argument("--handoff-timeout", type=float, default=None, help="human handoff timeout in seconds (default 900)")
 
     p = sub.add_parser(parents=[json_flag], name="scrape", help="bulk-read many URLs (failures don't abort the batch)")
     p.add_argument("urls", nargs="+")
@@ -183,12 +193,27 @@ def build_parser() -> argparse.ArgumentParser:
 
     p = sub.add_parser(parents=[json_flag], name="session-reset", help="clear session history/discoveries/browser state")
 
+    p = sub.add_parser(parents=[json_flag], name="challenges", aliases=["challenge"], help="list, resolve or abort human verification handoffs")
+    challenge_sub = p.add_subparsers(dest="challenge_command", required=True)
+    challenge_sub.add_parser("list", parents=[json_flag], help="list saved handoffs")
+    p = challenge_sub.add_parser("status", parents=[json_flag], help="inspect a saved handoff")
+    p.add_argument("handoff_id")
+    p = challenge_sub.add_parser("resolve", parents=[json_flag], help="signal an operator answer or completion")
+    p.add_argument("handoff_id")
+    p.add_argument("answer_text", nargs="?", help="optional human answer; --answer or stdin also work")
+    p.add_argument("--answer", default=None, help="human-provided token or answer (prefer stdin/IRALENS_CHALLENGE_ANSWER)")
+    p.add_argument("--done", action="store_true", help="human solved the challenge and imported clearance cookies")
+    p = challenge_sub.add_parser("abort", parents=[json_flag], help="abort a handoff")
+    p.add_argument("handoff_id")
+
     p = sub.add_parser(parents=[json_flag], name="configure", help="set a config value (tokens, keys, engine path…); 'providers' shows the provider-mesh key status")
     p.add_argument("pairs", nargs="+", help="key=value, or 'providers' to show mesh key status")
 
     p = sub.add_parser(parents=[json_flag], name="navigate", help="browser: navigate to URL")
     p.add_argument("url")
     p.add_argument("--wait-until", default="load")
+    p.add_argument("--handoff", choices=HANDOFF_MODES, default=None, help="ask/on pauses CAPTCHA/bot challenges for a human (default); off disables it")
+    p.add_argument("--handoff-timeout", type=float, default=None, help="human handoff timeout in seconds (default 900)")
 
     for name, help_text in (
         ("back", "browser: go back"),
@@ -252,6 +277,14 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("name")
     p.add_argument("value")
     p.add_argument("--domain", default="")
+    p.add_argument("--path", default="/")
+    p.add_argument("--secure", action="store_true", default=None)
+    p.add_argument("--http-only", action="store_true", default=None)
+    p.add_argument("--same-site", choices=["Lax", "Strict", "None", "lax", "strict", "none"], default=None)
+    p.add_argument("--expires", type=int, default=None)
+    p = sub.add_parser(parents=[json_flag], name="cookies-import", help="import operator clearance cookies from a private JSON file into the browser session")
+    p.add_argument("path", help="JSON file containing cookies array or a browser storage-state object")
+
     p = sub.add_parser(parents=[json_flag], name="tab-new", help="browser: open new tab")
     p.add_argument("url", nargs="?", default=None)
     p = sub.add_parser(parents=[json_flag], name="tab-switch", help="browser: switch tab")
@@ -319,6 +352,24 @@ def run(args: argparse.Namespace) -> tuple:
         serve(args.host, args.port, args.max_workers)
         return (None, EXIT_OK)
 
+    def announce_handoff(error: HumanVerificationRequiredError) -> None:
+        # Keep the original CLI process alive: its browser tab owns the session.
+        # Stderr stays machine-readable without mixing two JSON objects on stdout.
+        print(json.dumps(error.to_dict(), ensure_ascii=False, indent=2), file=sys.stderr, flush=True)
+
+    def handoff_options(args: argparse.Namespace) -> dict:
+        from .config import Config
+        from .settings import Settings
+
+        options = {k: v for k, v in {"handoff": getattr(args, "handoff", None),
+                                      "handoff_timeout": getattr(args, "handoff_timeout", None)}.items() if v is not None}
+        mode = normalize_handoff_mode(options.get("handoff") or Settings.from_config(Config()).challenge_handoff)
+        if "handoff" in options:
+            options["handoff"] = mode
+        if mode == "ask":
+            options.update(handoff_wait=True, handoff_callback=announce_handoff)
+        return options
+
     with IraLens() as hil:
         if command == "search":
             results = hil.search(args.query, limit=args.limit, backend=args.backend)
@@ -326,7 +377,8 @@ def run(args: argparse.Namespace) -> tuple:
         if command == "research":
             opts = {"max_rounds": args.rounds, "max_queries": args.max_queries,
                     "min_sources": args.min_sources, "read_top_n": args.read_top}
-            report = hil.research(args.question, options={k: v for k, v in opts.items() if v is not None})
+            handoff_args = handoff_options(args)
+            report = hil.research(args.question, options={k: v for k, v in opts.items() if v is not None}, **handoff_args)
             code = EXIT_ENGINES_FAILED if report.stop_reason == "search_failed" else EXIT_OK
             return (report.to_dict() if getattr(args, "json", False) else report.render_text(), code)
         if command == "search-api":
@@ -336,14 +388,16 @@ def run(args: argparse.Namespace) -> tuple:
                          "include_domains": args.include_domain, "exclude_domains": args.exclude_domain,
                          "file_type": args.file_type, "language": args.language, "region": args.region},
                 options={"max_results": args.limit, "engines": args.engine,
-                         "reformulate": not args.no_reformulate, "cache": args.cache},
+                         "reformulate": not args.no_reformulate, "cache": args.cache,
+                         "timeout_seconds": args.timeout_seconds},
             )
-            code = EXIT_ENGINES_FAILED if response.no_results_reason == "engines_failed" else EXIT_OK
+            code = EXIT_ENGINES_FAILED if response.no_results_reason in ("engines_failed", "budget_exhausted") else EXIT_OK
             return (response.to_dict(), code)
         if command == "open":
-            return (hil.open(args.url, mode=args.mode, max_chars=args.max_chars), EXIT_OK)
+            return (hil.open(args.url, mode=args.mode, max_chars=args.max_chars, **handoff_options(args)), EXIT_OK)
         if command == "read":
-            return (hil.read(args.url, mode=args.mode, max_chars=args.max_chars), EXIT_OK)
+            handoff_args = handoff_options(args)
+            return (hil.read(args.url, mode=args.mode, max_chars=args.max_chars, **handoff_args), EXIT_OK)
         if command == "scrape":
             return (hil.scrape(args.urls, mode=args.mode), EXIT_OK)
         if command == "fetch":
@@ -357,6 +411,23 @@ def run(args: argparse.Namespace) -> tuple:
         if command == "session-reset":
             hil.reset_session()
             return ({"reset": True}, EXIT_OK)
+        if command in ("challenges", "challenge"):
+            if args.challenge_command == "list":
+                return (hil.challenges_list(), EXIT_OK)
+            if args.challenge_command == "status":
+                return (hil.challenge_status(args.handoff_id), EXIT_OK)
+            if args.challenge_command == "abort":
+                return (hil.challenge_abort(args.handoff_id), EXIT_OK)
+            if args.challenge_command == "resolve":
+                import os
+
+                answer = args.answer or args.answer_text or os.environ.get("IRALENS_CHALLENGE_ANSWER")
+                if not answer and not args.done and not sys.stdin.isatty():
+                    try:
+                        answer = sys.stdin.read().strip() or None
+                    except OSError:
+                        answer = None
+                return (hil.challenge_resolve(args.handoff_id, answer=answer, done=True if args.done else None), EXIT_OK)
         if command == "configure":
             if list(args.pairs) == ["providers"]:
                 return (hil.providers_status(), EXIT_OK)
@@ -364,7 +435,7 @@ def run(args: argparse.Namespace) -> tuple:
                 hil.configure(key, value)
             return ({"configured": list(_parse_params(args.pairs))}, EXIT_OK)
         if command == "navigate":
-            return (hil.navigate(args.url, wait_until=args.wait_until), EXIT_OK)
+            return (hil.navigate(args.url, wait_until=args.wait_until, **handoff_options(args)), EXIT_OK)
         if command == "back":
             return (hil.back(), EXIT_OK)
         if command == "forward":
@@ -426,7 +497,15 @@ def run(args: argparse.Namespace) -> tuple:
         if command == "pdf":
             return (hil.pdf(args.path), EXIT_OK)
         if command == "cookies-set":
-            return (hil.cookies_set(args.name, args.value, args.domain), EXIT_OK)
+            options = {k: v for k, v in {"secure": args.secure, "http_only": args.http_only,
+                                         "same_site": args.same_site, "expires": args.expires}.items() if v is not None}
+            return (hil.cookies_set(args.name, args.value, args.domain, path=args.path, **options), EXIT_OK)
+        if command == "cookies-import":
+            from pathlib import Path
+
+            data = json.loads(Path(args.path).read_text(encoding="utf-8"))
+            state = data if isinstance(data, dict) else {"cookies": data}
+            return (hil.set_storage_state(state), EXIT_OK)
         if command == "tab-new":
             return (hil.tab_new(args.url), EXIT_OK)
         if command == "tab-switch":
@@ -444,6 +523,9 @@ def main(argv: Optional[List[str]] = None) -> int:
     args = parser.parse_args(argv)
     try:
         result, code = run(args)
+    except HumanVerificationRequiredError as exc:
+        print(json.dumps(exc.to_dict(), ensure_ascii=False, indent=2), file=sys.stderr)
+        return EXIT_CALLER
     except SearchEnginesFailedError as exc:
         # Every engine failed: distinct from caller errors so callers
         # can tell "your input was wrong" apart from "the web did not answer".

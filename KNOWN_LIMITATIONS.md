@@ -17,9 +17,10 @@ records at the end show exactly what was exercised and where.
 2. **Engine markup can drift.** Parsers are fixture-tested. If an engine's
    markup changes, the outcome is `layout_changed`, not silently wrong
    results.
-3. **Bing is experimental.** Its parser mirrors the `li.b_algo` structure and
-   is less exercised than DuckDuckGo's. Use `--engine duckduckgo` if it
-   misbehaves.
+3. **Bing is experimental.** Its parser handles classic `li.b_algo` and
+   newer result wrappers, but markup can still change. The default chain
+   falls back to Mwmbl and public Brave HTML; DuckDuckGo remains a fallback,
+   not an independent index from Bing.
 4. **The integrated browser engine ships bundled and is startup-probed.**
    Core Obscura source (`bd9529418b7fa975b50eabeac415cfaaa865a588`, the
    `v0.2.5` tag commit) is vendored under `iralens/_internal/browser_engine/vendor/obscura`
@@ -85,8 +86,10 @@ modules. Their parsers, bounds, routing and failure paths are covered offline
 10. **Human-verification walls are reported, not defeated.** Detection covers
     reCAPTCHA, hCaptcha, Turnstile, Cloudflare, PerimeterX/HUMAN, DataDome,
     Imperva, Kasada, Sucuri, AWS WAF and the "prove you are not a robot"
-    wording family. A confident detection raises `verification_required` with
-    the provider and marker; the other publishers in the query still get read.
+    wording family. A confident detection reports the provider and marker;
+    page reads pause for human handoff by default, and an explicit `off` or an
+    unsuccessful handoff returns `verification_required`. The other publishers
+    in a research query still get read.
     Detection is deliberately conservative — an article *about* bot checks is
     not treated as a wall — which means an unusual wall with no provider
     fingerprint and a 200 status may be reported as unconfident rather than
@@ -142,11 +145,18 @@ modules. Their parsers, bounds, routing and failure paths are covered offline
     forwards queries to its enabled upstream engines; their terms, rate
     limits, and availability apply. Review `docs/search.md` (source policy)
     before deployment.
-- **Mojeek is a tertiary default fallback, but its live behavior remains
-  unverified.** The HTML parser has offline fixtures only; no claim is made
-  about live markup stability, service terms, result quality, or availability.
-  It follows DuckDuckGo and Bing, has an 8-second request cap, and is subject
-  to the shared circuit breaker.
+- **The provider chain shares a 45-second budget by default.** A provider
+  that exceeds its fair slice yields to fallback; an exhausted global budget
+  is reported separately from provider failure. The bound covers provider
+  work, pacing, gate waits and retries; local ranking and optional news page
+  verification are separate from the provider chain.
+- **Mojeek and Google public HTML are explicit opt-ins, not defaults.**
+  Mojeek returned 403 in the recorded CI canary; its parser has offline
+  fixtures, not a live availability guarantee. Brave public HTML is now a
+  default candidate (separate from the keyed Brave API), but its live
+  availability has not been verified here. Marginalia's documented public
+  endpoint is bounded to 8 seconds; it previously timed out in CI and is not
+  claimed to be recovered without a live run.
 - **The recent-news pipeline was rebuilt and is offline-tested, but not yet
   live-validated.** News-shaped queries now route keyless news-discovery feeds
   (Bing News RSS, Google News RSS) plus GDELT, detect explicit time windows
@@ -195,9 +205,10 @@ modules. Their parsers, bounds, routing and failure paths are covered offline
   counted. A scoped query that finds nothing in scope returns nothing; it
   does not fall back to out-of-scope results.
 - **Pagination is real but not universal.** `SearchOptions.offset` skips
-  results; Bing (`first`), DuckDuckGo and Mojeek (`s`), SearXNG (`pageno`)
-  and Wikipedia (`sroffset`) implement it. An engine that cannot paginate
-  says so rather than returning the same page again.
+  results; Bing (`first`), DuckDuckGo and Mojeek (`s`), SearXNG (`pageno`),
+  Brave public HTML (`offset`), Google public HTML (`start`), Marginalia
+  (`page`) and Wikipedia (`sroffset`) implement it. An engine that cannot
+  paginate says so rather than returning the same page again.
 - **Short result lists are not padded.** `shortfall_reason` reports whether
   a list was capped for quality, deduplicated, filtered, or exhausted. The
   Wikipedia cap for non-definitional intents can intentionally result in fewer
@@ -274,20 +285,25 @@ modules. Their parsers, bounds, routing and failure paths are covered offline
 
 ## Browser resilience, verification, and optional features
 
-28. **Verification pages are reported; only an operator-configured solving
-    service is used to answer them.** A CAPTCHA widget, a bot-check
+28. **Verification pages are reported; only an operator or their configured
+    service can answer them.** A CAPTCHA widget, a bot-check
     interstitial, an authentication wall, or an access-denied page is
-    detected on both the raw response body *and* the extracted text, and
-    raises a typed `verification_required` error. IraLens does not forge a
-    token, break a widget, or interfere with any verification control, and
-    does not retry a challenge through a different transport — a second
-    render cannot clear an interactive check, so the read stops instead. Two
-    things are done with a challenge, both opt-in and both reported: a
-    JavaScript interstitial is *waited out* (the page's own script computes
-    a clearance cookie; the engine waits for it and refetches), and an
-    interactive widget is handed to a solving service the operator
-    configured with their own account and API key. Without such a service a
-    challenge is reported, never bypassed.
+    detected on both the raw response body *and* the extracted text. By
+    default CAPTCHA/bot checks pause for a human; an explicit `off`, timeout,
+    abort, or failed refetch produces a typed `verification_required` error.
+    IraLens does not forge a token, break a widget, or interfere with any
+    verification control, and does not retry a challenge through a different
+    transport to bypass it — a second render cannot clear an interactive
+    check. With handoff off, opt-in stealth can wait for a JavaScript
+    interstitial (the page's own script computes a clearance cookie), and an
+    interactive widget can be handed to a solving service configured with the
+    operator's own account and API key. Default `handoff=ask` (`on` is an
+    alias) lets a human operator signal an answer or `done` through Python,
+    CLI, MCP or HTTP. The operation must remain alive; a separate CLI process
+    can signal the original one but cannot reconstruct its browser from a
+    public status.
+    Screenshots are bounded DOM approximations, not pixel-perfect renders:
+    cross-origin iframe contents and failed images are explicitly warned about.
 29. **Challenge detection is heuristic and deliberately conservative.**
     Widget identifiers (`cdn-cgi/challenge-platform`, `g-recaptcha`,
     `cf-turnstile`, …) are treated as decisive because they do not occur in
@@ -625,8 +641,9 @@ ranking delta, clean-environment install). Interim suite runs grew from
   sessions you provide.
 - **Defeating CAPTCHAs, "prove you are not a robot" checks, or bot walls.**
   These are the site owner's access control. IraLens detects, classifies and
-  reports them, then uses a different source. It does not solve them, forge
-  tokens, or spoof fingerprints to get around them. (The separate opt-in
-  solving integration uses the *operator's own* account and API key, is off by
-  default, and reports exactly what it did — that is the operator answering a
-  challenge on their own behalf, not IraLens defeating one.)
+  reports them; by default a page read pauses for a human, while search
+  provider walls remain honest failures and research can use other sources.
+  It does not solve challenges, forge tokens, or spoof fingerprints to get
+  around them. Human handoff records only the operator's answer and a fresh
+  read; the separate opt-in solving integration uses the operator's own
+  account and API key when handoff is off. Neither is an automatic bypass.

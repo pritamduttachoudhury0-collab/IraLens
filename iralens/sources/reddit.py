@@ -306,7 +306,15 @@ class RedditSource(Source):
         # The navigation result is the *check* on the read. Discarding it and
         # extracting anyway is how a 403 bot wall became 25 "successful"
         # posts: the block page was stored as if it were the article.
-        nav_info = engine.navigate(url)
+        handoff_options = getattr(context, "handoff_options", None)
+        options = handoff_options() if callable(handoff_options) else {"handoff": "off"}
+        nav_info = engine.navigate(url, **options)
+        return self._read_navigation(url, engine, nav_info)
+
+    def read_after_handoff(self, url: str, context: "Context", navigation: Dict[str, Any]) -> Artifact:
+        return self._read_navigation(url, context.engine(), navigation)
+
+    def _read_navigation(self, url: str, engine: Any, nav_info: Any) -> Artifact:
         nav_dict: Dict[str, Any] = nav_info if isinstance(nav_info, dict) else {}
         status_code = nav_dict.get("status_code")
         if isinstance(status_code, int) and status_code >= 400:

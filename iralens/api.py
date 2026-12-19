@@ -19,6 +19,7 @@ import hmac
 import ipaddress
 import json
 import logging
+import math
 import os
 import threading
 import time
@@ -28,7 +29,8 @@ from typing import Any, Dict, List, Optional, Tuple
 from urllib.parse import parse_qs, urlsplit
 
 from . import __version__
-from .errors import IraLensError
+from .errors import HumanVerificationRequiredError, IraLensError
+from .handoff import normalize_handoff_mode
 from .security import public_message
 
 _LOG = logging.getLogger("iralens.api")
@@ -36,17 +38,31 @@ _MAX_BODY_BYTES = 1024 * 1024
 _HISTOGRAM_BUCKETS = (0.1, 0.25, 0.5, 1.0, 2.5, 5.0, 10.0, 30.0)
 _METRIC_ROUTES = {
     "/health", "/healthz", "/v1/health", "/v1/search", "/search",
-    "/v1/read", "/v1/health/search", "/metrics",
+    "/v1/read", "/v1/health/search", "/metrics", "/v1/challenges",
 }
 
 
 def _metric_route(route: str) -> str:
     """Collapse arbitrary paths to a fixed, low-cardinality metric label."""
+    if route.startswith("/v1/challenges/"):
+        return "/v1/challenges/{id}"
     return route if route in _METRIC_ROUTES else "other"
 
 
 def _metric_method(method: str) -> str:
     return method if method in ("GET", "POST") else "OTHER"
+
+
+def _timeout_input(value: Any) -> float:
+    if isinstance(value, bool):
+        raise ValueError("option 'timeout_seconds' must be a positive finite number")
+    try:
+        seconds = float(value)
+    except (TypeError, ValueError, OverflowError):
+        raise ValueError("option 'timeout_seconds' must be a positive finite number") from None
+    if not math.isfinite(seconds) or seconds <= 0:
+        raise ValueError("option 'timeout_seconds' must be a positive finite number")
+    return seconds
 
 
 def _integer_input(value: Any, name: str) -> int:
@@ -141,7 +157,7 @@ class APIService:
         if not isinstance(raw_options, dict):
             raise ValueError("'options' must be a JSON object")
         options = dict(raw_options)
-        unknown_options = sorted(set(options) - {"max_results", "engines", "reformulate", "cache"})
+        unknown_options = sorted(set(options) - {"max_results", "engines", "reformulate", "cache", "timeout_seconds"})
         if unknown_options:
             raise ValueError(f"unknown option key(s): {', '.join(unknown_options)}")
 
@@ -186,10 +202,13 @@ class APIService:
         call_options = dict(options)
         call_options["max_results"] = limit
         call_options["engines"] = tuple(engines)
+        timeout = body.get("timeout_seconds", options.get("timeout_seconds"))
+        if timeout is not None:
+            call_options["timeout_seconds"] = _timeout_input(timeout)
         started = time.monotonic()
         response = self.lens.search_api(query.strip(), filters=filters, options=call_options)
         duration = time.monotonic() - started
-        if response.no_results_reason == "engines_failed":
+        if response.no_results_reason in ("engines_failed", "budget_exhausted"):
             status = 503
             outcome = "failed"
         elif response.results:
@@ -229,6 +248,7 @@ class APIService:
                 "no_results_reason": response.get("no_results_reason", ""),
                 "degraded": response.get("degraded", False),
                 "outcomes": response.get("outcomes", []),
+                "budget": response.get("budget", {}),
             },
         }
 
@@ -253,7 +273,7 @@ class APIService:
         }
 
     def read(self, body: Dict[str, Any]) -> Tuple[int, Dict[str, Any]]:
-        unknown = sorted(set(body) - {"url", "mode", "max_chars"})
+        unknown = sorted(set(body) - {"url", "mode", "max_chars", "handoff", "handoff_timeout"})
         if unknown:
             raise ValueError(f"unknown read option(s): {', '.join(unknown)}")
         url = body.get("url")
@@ -265,7 +285,15 @@ class APIService:
         max_chars = _integer_input(body.get("max_chars", 20000), "max_chars")
         if not 1 <= max_chars <= 1_000_000:
             raise ValueError("max_chars must be between 1 and 1000000")
-        artifact = self.lens.open(url.strip(), mode=mode, max_chars=max_chars)
+        handoff = body.get("handoff")
+        if handoff is not None:
+            handoff = normalize_handoff_mode(handoff)
+        timeout = body.get("handoff_timeout")
+        if timeout is not None:
+            if isinstance(timeout, bool) or not isinstance(timeout, (int, float)) or not 0 <= timeout < float("inf"):
+                raise ValueError("handoff_timeout must be a finite non-negative number")
+        options = {k: v for k, v in {"handoff": handoff, "handoff_timeout": timeout}.items() if v is not None}
+        artifact = self.lens.open(url.strip(), mode=mode, max_chars=max_chars, **options)
         return 200, artifact.to_dict()
 
     def close(self) -> None:
@@ -346,6 +374,8 @@ class IraLensRequestHandler(BaseHTTPRequestHandler):
     def _send(self, status: int, payload: Any, *, content_type: str = "application/json; charset=utf-8") -> None:
         if content_type.startswith("application/json"):
             body = json.dumps(payload, ensure_ascii=False, separators=(",", ":"), default=str).encode("utf-8")
+        elif isinstance(payload, bytes):
+            body = payload
         else:
             body = str(payload).encode("utf-8")
         try:
@@ -366,7 +396,12 @@ class IraLensRequestHandler(BaseHTTPRequestHandler):
         self._send(status, {"error": code, "message": message})
 
     def _lens_error(self, exc: IraLensError) -> None:
-        status = 400 if exc.error_type == "blocked_by_security_policy" else 502
+        if isinstance(exc, HumanVerificationRequiredError):
+            data = exc.to_dict()
+            data["screenshot_url"] = f"/v1/challenges/{exc.handoff_id}/screenshot"
+            self._send(202, data)
+            return
+        status = 400 if exc.error_type in ("blocked_by_security_policy", "invalid_input") else 502
         self._send(status, exc.to_dict())
 
     def _body(self) -> Dict[str, Any]:
@@ -422,6 +457,26 @@ class IraLensRequestHandler(BaseHTTPRequestHandler):
         if route == "/v1/health/search":
             self._send(200, self.server.service.search_health())
             return
+        if route == "/v1/challenges":
+            try:
+                self._send(200, self.server.service.lens.challenges_list())
+            except IraLensError as exc:
+                self._lens_error(exc)
+            return
+        if route.startswith("/v1/challenges/"):
+            parts = route.split("/")
+            if len(parts) not in (4, 5) or not parts[3] or (len(parts) == 5 and parts[4] != "screenshot"):
+                self._error(404, "not_found", "unknown API route")
+                return
+            handoff_id = parts[3]
+            try:
+                if len(parts) == 5:
+                    self._send(200, self.server.service.lens.challenge_store.screenshot(handoff_id), content_type="image/png")
+                else:
+                    self._send(200, self.server.service.lens.challenge_status(handoff_id))
+            except IraLensError as exc:
+                self._lens_error(exc)
+            return
         if route not in ("/v1/search", "/search"):
             self._error(404, "not_found", "unknown API route")
             return
@@ -432,6 +487,8 @@ class IraLensRequestHandler(BaseHTTPRequestHandler):
         body["max_results"] = raw_limit
         if "engine" in params:
             body["engines"] = params["engine"]
+        if "timeout_seconds" in params or "timeout" in params:
+            body["timeout_seconds"] = params.get("timeout_seconds", params.get("timeout", [""]))[0]
         filters: Dict[str, Any] = {}
         for key in ("language", "region", "file_type", "date_from", "date_to"):
             if key in params:
@@ -450,13 +507,30 @@ class IraLensRequestHandler(BaseHTTPRequestHandler):
             self._error(401, "unauthorized", "valid service credentials are required")
             return
         try:
-            body = self._body()
+            if route.startswith("/v1/challenges/") and route.endswith("/abort") and self.headers.get("Content-Length", "0") == "0":
+                body = {}
+            else:
+                body = self._body()
         except _HTTPProblem as exc:
             self._error(exc.status, exc.code, exc.message)
             return
         if route in ("/v1/search", "/search"):
             self._dispatch_search(body, compat=(route == "/search"))
             return
+        if route.startswith("/v1/challenges/"):
+            parts = route.split("/")
+            if len(parts) == 5 and parts[4] in ("resolve", "abort"):
+                handoff_id = parts[3]
+                try:
+                    if parts[4] == "resolve":
+                        result = self.server.service.lens.challenge_resolve(handoff_id, answer=body.get("answer"), done=body.get("done"),
+                            cookies=body.get("cookies"), storage_state=body.get("storage_state"))
+                    else:
+                        result = self.server.service.lens.challenge_abort(handoff_id)
+                    self._send(200, result)
+                except IraLensError as exc:
+                    self._lens_error(exc)
+                return
         if route == "/v1/read":
             try:
                 status, payload = self.server.service.read(body)

@@ -49,7 +49,7 @@ unverified, never counted as a pass.
 
 ```bash
 iralens search "your query" --limit 5 --json
-iralens search-api "your query" --engine duckduckgo --cache bypass
+iralens search-api "your query" --engine bing --cache bypass --timeout 10
 iralens read https://en.wikipedia.org/wiki/Web_search_engine --max-chars 4000
 iralens research "your question" --rounds 2
 ```
@@ -65,7 +65,7 @@ fresh install:
 
 | Capability | Works out of the box | Notes |
 |---|---|---|
-| Keyless search (DuckDuckGo, Bing, Mojeek fallback, Wikipedia API, intent-routed GDELT news) | yes* | *Live availability depends on your network and the sources' bot policies; outcomes are always reported honestly. |
+| Keyless search (Bing, Mwmbl, Brave public HTML, Marginalia, DuckDuckGo, Wikipedia, intent-routed GDELT news) | yes* | *Live availability depends on your network and provider policy. Brave public HTML and Marginalia have not been live-verified here; outcomes are always reported honestly. |
 | Page and PDF reading (local) | yes | Scanned-PDF OCR needs `pdftoppm` + `tesseract` installed. |
 | Research mode | yes | Quality depends on reachable search sources; output is leads, not verdicts. |
 | GitHub source | yes | Public data without credentials; `gh` CLI unlocks private repos and code search. |
@@ -90,10 +90,12 @@ iralens configure proxy=http://...        # engine proxy
 
 ### Provider mesh: optional free-tier keys
 
-The search mesh works with **zero keys** — the keyless lanes (DuckDuckGo,
-Bing, Mojeek, SearXNG, Marginalia, Mwmbl, Stract, Common Crawl) are the
-default and the offline gates pass without any credential. Optional free-tier
-keys are *accelerators*, never requirements, and every lane is $0:
+The search mesh works with **zero keys** — Bing, Mwmbl, Brave public HTML,
+Marginalia, DuckDuckGo and Wikipedia are the default; Mojeek and Google public
+HTML are explicit opt-ins. A private SearXNG instance is added only when you
+configure it. Stract is retired from the defaults; Common Crawl is routed for
+site-scoped queries. Optional free-tier keys are *accelerators*, never
+requirements:
 
 ```bash
 iralens configure providers               # which lanes are configured + quota state
@@ -117,8 +119,9 @@ agent the page agrees with, and a screen/GPU/canvas fingerprint that does
 not change between pages. It also waits out a JavaScript interstitial (the
 kind of "Just a moment" page that clears itself once the script runs).
 
-It does **not** forge challenge tokens. An interactive CAPTCHA is only
-answered if you configure a solving service with your own account and key:
+It does **not** forge challenge tokens. An interactive CAPTCHA can be handed
+to a human operator, or answered by a separately configured solving service
+with your own account and key:
 
 ```bash
 iralens configure captcha_provider=2captcha     # or: anticaptcha
@@ -126,10 +129,31 @@ iralens configure captcha_api_key=...           # your key; never logged
 ```
 
 The key travels to the engine through the environment, never on a command
-line, and it is only ever sent to the solving service you named. With no
-provider or no key, a challenge is reported as a typed
-`verification_required` error instead of being returned as if it were
-content.
+line, and it is only ever sent to the solving service you named. By default,
+`handoff=ask` (also called `on`) pauses a CAPTCHA or bot-check interstitial
+for a human operator. It never bypasses access denials or login walls. If you
+turn it off with `--handoff off`, and no solving service is configured, a
+challenge is reported as `verification_required` instead of being returned as
+content. Example (the original process remains running):
+
+```bash
+iralens read https://example.com/protected --json
+# in a second terminal, with the same IRALENS_HOME:
+IRALENS_CHALLENGE_ANSWER=your-answer iralens challenges resolve <handoff_id> --json
+# or, after completing verification yourself:
+iralens challenges resolve <handoff_id> --done --json
+iralens challenges status <handoff_id> --json
+```
+
+The public status and screenshot path never contain the answer. The screenshot
+is a bounded DOM approximation, not a pixel-perfect render; iframe and image
+limitations are reported. In Python use `lens.read(url, handoff="ask")` and
+`lens.challenge_resolve(handoff_id, answer=...)`; the original facade resumes
+and `lens.challenge_status(handoff_id)` reports completion. The default is
+`ask` (`on`); use `--handoff off` or `challenge.handoff=off` to disable it.
+`handoff_timeout` (default 900 seconds) can also be configured explicitly.
+Successful reads carry
+`read_after_operator_verification_at` in artifact provenance.
 
 For Chrome's TLS and HTTP/2 fingerprints on `https://` requests, install the
 optional backend:

@@ -2,6 +2,17 @@
 
 All notable changes to this project are documented here, newest first.
 
+## Unreleased
+
+- Human verification handoff is on by default (`handoff=ask`; `on` is an alias)
+  across Python, CLI, MCP and HTTP. Set `handoff=off` to disable it. A durable
+  owner-only store carries public status and a one-use private answer signal;
+  the original browser resumes and refetches before reporting success.
+- Bounded local DOM screenshot fallback; explicit warnings for inaccessible
+  iframe content or images. Screenshots are not pixel-perfect renders.
+- Operator-verified read timestamps and handoff diagnostics propagate through
+  artifacts, research evidence, provenance and deterministic replay.
+
 ## 0.4.0 — 2026-12-15
 
 The shipping release. Three bodies of work, each covered by the offline

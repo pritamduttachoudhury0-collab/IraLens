@@ -43,15 +43,18 @@ Design rules
 from __future__ import annotations
 
 import json
+import math
 import re
 import time
 import urllib.error
 import urllib.parse
 import urllib.request
 from dataclasses import dataclass
-from typing import Any, Dict, Optional, Tuple
+from typing import Any, Callable, Dict, Optional, Tuple
 
 from ... import challenge as challenge_mod
+from ...errors import HumanVerificationRequiredError
+from ...handoff import ChallengeStore, DEFAULT_HANDOFF_TIMEOUT, PENDING, RESOLVED, SUCCEEDED
 
 #: Re-exported so callers do not need to import two modules.
 KIND_NONE = challenge_mod.KIND_NONE
@@ -135,6 +138,11 @@ class _ReportVerdict:
 
     def to_dict(self) -> Dict[str, Any]:
         return dict(self._data)
+
+    def __getattr__(self, name: str) -> Any:
+        if name in self._data:
+            return self._data[name]
+        raise AttributeError(name)
 
 
 def verdict_from_dict(data: Dict[str, Any]) -> _ReportVerdict:
@@ -232,6 +240,120 @@ class NullSolver(Solver):
 
     def describe(self) -> str:
         return "no solver configured"
+
+
+class HumanSolver(Solver):
+    """Pause a puzzle for the operator; never generate an answer.
+
+    The browser subprocess defaults to non-blocking so MCP can accept a
+    separate resolve/cookie call. Standalone callers can opt into blocking or
+    provide a callback; `solve` then returns the human's answer (or ``''`` for
+    done). A timeout/abort is a solver failure, not a fabricated solution.
+    """
+
+    name = "human-operator"
+    available = True
+
+    def __init__(self, *, timeout: float = DEFAULT_HANDOFF_TIMEOUT, store: Optional[ChallengeStore] = None,
+                 screenshot: Optional[Callable[[], Any]] = None,
+                 callback: Optional[Callable[[HumanVerificationRequiredError], Any]] = None,
+                 blocking: bool = False, poll_interval: float = 0.1) -> None:
+        seconds = float(timeout)
+        if not math.isfinite(seconds) or seconds < 0:
+            raise ValueError("human handoff timeout must be a finite non-negative number")
+        self.timeout = seconds
+        self.store = store or ChallengeStore()
+        self.screenshot = screenshot
+        self.callback = callback
+        self.blocking = blocking
+        self.poll_interval = poll_interval
+        self._pending: Dict[str, str] = {}
+
+    def describe(self) -> str:
+        return "human operator (explicit handoff; no automatic solving)"
+
+    def pause(self, info: ChallengeInfo, *, screenshot: Optional[bytes] = None,
+              warnings: Optional[list] = None) -> HumanVerificationRequiredError:
+        if info.kind not in (KIND_CAPTCHA, KIND_BOT_CHALLENGE):
+            raise SolverError("human handoff only applies to captcha and bot_challenge")
+        previous = self._pending.get(info.page_url)
+        if previous:
+            record = self.store.get(previous)
+            if record.get("status") == PENDING:
+                return self.store.error(record)
+        if screenshot is None and self.screenshot is not None:
+            captured = self.screenshot()
+            if isinstance(captured, tuple):
+                screenshot, warnings = captured
+            elif isinstance(captured, dict):
+                screenshot = captured.get("data")
+                warnings = captured.get("warnings")
+            elif isinstance(captured, bytes):
+                screenshot = captured
+        if not isinstance(screenshot, bytes) or not screenshot.startswith(b"\x89PNG\r\n\x1a\n"):
+            raise SolverError("the browser could not capture a PNG screenshot for human handoff")
+        record = self.store.create(info.to_dict(), screenshot, timeout=self.timeout, screenshot_warnings=warnings)
+        self._pending[info.page_url] = record["handoff_id"]
+        error = self.store.error(record)
+        if self.callback is not None:
+            try:
+                self._callback_result(error, self.callback(error))
+            except Exception as exc:
+                self.store.abort(error.handoff_id)
+                raise SolverError(f"operator callback failed ({type(exc).__name__})") from exc
+        return error
+
+    def _callback_result(self, error: HumanVerificationRequiredError, value: Any) -> None:
+        if value is None:
+            return
+        if isinstance(value, dict):
+            self.resolve(error.handoff_id, answer=value.get("answer"), done=value.get("done"),
+                         cookies=value.get("cookies"), storage_state=value.get("storage_state"))
+        elif value is True or (isinstance(value, str) and value.strip().lower() == "done"):
+            self.resolve(error.handoff_id, done=True)
+        elif value is False or (isinstance(value, str) and value.strip().lower() in ("skip", "abort")):
+            self.abort(error.handoff_id)
+        elif isinstance(value, str) and value.strip():
+            self.resolve(error.handoff_id, answer=value)
+
+    def status(self, handoff_id: str) -> Dict[str, Any]:
+        return self.store.get(handoff_id)
+
+    def resolve(self, handoff_id: str, *, answer: Optional[str] = None, done: Optional[bool] = None,
+                cookies: Optional[list] = None, storage_state: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+        return self.store.resolve(handoff_id, answer=answer, done=done, cookies=cookies, storage_state=storage_state)
+
+    def abort(self, handoff_id: str) -> Dict[str, Any]:
+        return self.store.abort(handoff_id)
+
+    def wait(self, handoff_id: str, *, timeout: Optional[float] = None) -> str:
+        record = self.store.wait(handoff_id, timeout=timeout, poll_interval=self.poll_interval)
+        if record.get("status") == PENDING:
+            raise SolverError("human verification did not answer in time")
+        if record.get("status") not in (RESOLVED, SUCCEEDED):
+            raise SolverError(str(record.get("note") or "human verification did not complete"))
+        response = self.store.consume(handoff_id)
+        return str(response.get("answer") or "")
+
+    def solve(self, info: ChallengeInfo, *, timeout: Optional[float] = None) -> str:
+        # The handoff timeout is explicitly configured; the solver seam's
+        # default 120 seconds belongs to the paid services, not to a human.
+        budget = self.timeout if timeout is None else float(timeout)
+        if not math.isfinite(budget) or budget < 0:
+            raise SolverError("human handoff timeout must be a finite non-negative number")
+        previous = self._pending.get(info.page_url)
+        if previous:
+            record = self.store.get(previous)
+            if record.get("status") == PENDING:
+                if not self.blocking:
+                    raise self.store.error(record)
+                return self.wait(previous, timeout=budget)
+            if record.get("status") in (RESOLVED, SUCCEEDED):
+                return self.wait(previous, timeout=budget)
+        error = self.pause(info)
+        if not self.blocking:
+            raise error
+        return self.wait(error.handoff_id, timeout=budget)
 
 
 def _post_json(url: str, payload: Dict[str, Any], *, timeout: float) -> Dict[str, Any]:
@@ -442,7 +564,8 @@ _TOKEN_SCRIPT = r"""
     hcaptcha: 'textarea[name="h-captcha-response"], input[name="h-captcha-response"]',
     turnstile: 'input[name="cf-turnstile-response"], textarea[name="cf-turnstile-response"]',
   };
-  var selector = selectors[kind] || selectors.recaptcha;
+  var generic = 'input[name*="captcha" i]:not([type="hidden"]), textarea[name*="captcha" i], input[id*="captcha" i]:not([type="hidden"]), textarea[id*="captcha" i], input[name="answer"], input[name="verification_code"], textarea[name="answer"], textarea[name="g-recaptcha-response"], input[name="g-recaptcha-response"]';
+  var selector = selectors[kind] || generic;
   var placed = false;
   try {
     var field = document.querySelector(selector);
@@ -476,13 +599,13 @@ _TOKEN_SCRIPT = r"""
 """
 
 
-def token_injection_script(token: str, info: ChallengeInfo) -> str:
+def token_injection_script(token: str, info: ChallengeInfo, *, human: bool = False) -> str:
     """The JavaScript that enters a solved token into the page."""
     kind = {
         "recaptcha": "recaptcha",
         "hcaptcha": "hcaptcha",
         "turnstile": "turnstile",
-    }.get((info.provider or "").lower(), "recaptcha")
+    }.get((info.provider or "").lower(), "generic" if human else "recaptcha")
     return _TOKEN_SCRIPT % (
         json.dumps(token),
         json.dumps(kind),
@@ -493,6 +616,7 @@ def token_injection_script(token: str, info: ChallengeInfo) -> str:
 __all__ = [
     "AntiCaptchaSolver",
     "ChallengeInfo",
+    "HumanSolver",
     "NullSolver",
     "OUTCOME_CLEARED",
     "OUTCOME_DETECTED",

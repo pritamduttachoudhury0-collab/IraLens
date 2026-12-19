@@ -8,6 +8,7 @@ CLI and MCP without extra dependencies. They are the public contract of
 
 from __future__ import annotations
 
+import math
 import re
 from dataclasses import asdict, dataclass, field
 from datetime import date
@@ -107,10 +108,21 @@ class SearchOptions:
     #: result set, which is how a multi-query sweep avoids re-returning
     #: (and re-paying for) the same pages.
     exclude_urls: tuple = ()
+    #: Optional provider-chain budget in seconds; capped by search_timeout_seconds.
+    #: Fractional values are supported for callers that need a short deadline.
+    timeout_seconds: Optional[float] = None
 
     def __post_init__(self) -> None:
         if self.cache not in ("use", "bypass", "refresh"):
             raise FilterError("cache must be one of: use, bypass, refresh")
+        if self.timeout_seconds is not None:
+            try:
+                value = float(self.timeout_seconds)
+            except (TypeError, ValueError, OverflowError):
+                raise FilterError("timeout_seconds must be a positive finite number") from None
+            if isinstance(self.timeout_seconds, bool) or not math.isfinite(value) or value <= 0:
+                raise FilterError("timeout_seconds must be a positive finite number")
+            object.__setattr__(self, "timeout_seconds", value)
         if not 1 <= self.max_results <= 50:
             raise FilterError("max_results must be between 1 and 50")
         if self.offset < 0:
@@ -180,11 +192,15 @@ class RankedResult:
 class EngineOutcome:
     engine: str
     status: str                         # results | empty | failed | skipped
-    kind: str                           # ok | empty | captcha | rate_limited | layout_changed | transient | unavailable
+    kind: str                           # ok | empty | captcha | rate_limited | layout_changed | transient | unavailable | circuit_open | budget_exhausted
     count: int = 0
     detail: str = ""
     attempts: int = 1
     filter_modes: Dict[str, str] = field(default_factory=dict)
+    latency_seconds: Optional[float] = None
+    retry_after: Optional[float] = None
+    #: For budget_exhausted: search (global) or provider (fair slice).
+    budget_scope: str = ""
 
     def to_dict(self) -> Dict[str, Any]:
         return asdict(self)
@@ -200,7 +216,7 @@ class SearchResponse:
     filters: Dict[str, Any]
     cache: Dict[str, Any]
     dedup_log: List[Dict[str, Any]]
-    no_results_reason: str              # none | no_results | filtered_out | engines_failed
+    no_results_reason: str              # none | no_results | filtered_out | engines_failed | budget_exhausted
     security_flags: List[str] = field(default_factory=list)
     summary: str = ""                   # one honest sentence about the outcome
     # D6: why fewer than max_results came back ("" when full):
@@ -234,6 +250,12 @@ class SearchResponse:
     # {"brave": {"used": 12, "remaining": 1988, "window": "month"}}. Empty
     # when the mesh is inert. Local counters only — nothing phones home.
     providers: Dict[str, Any] = field(default_factory=dict)
+    #: Actual per-provider attempts and final-result attribution for this
+    #: response. Distinct from quota spend and from any live benchmark claim.
+    provider_contributions: Dict[str, Any] = field(default_factory=dict)
+    #: Provider-chain budget diagnostics: timeout_seconds, elapsed_seconds,
+    #: exhausted (global), and provider_slices_exhausted.
+    budget: Dict[str, Any] = field(default_factory=dict)
 
     @classmethod
     def from_dict(cls, data: Dict[str, Any]) -> "SearchResponse":
@@ -257,6 +279,8 @@ class SearchResponse:
             events=data.get("events", {}),
             trends=data.get("trends", []),
             providers=data.get("providers", {}),
+            provider_contributions=data.get("provider_contributions", {}),
+            budget=data.get("budget", {}),
         )
 
     @property

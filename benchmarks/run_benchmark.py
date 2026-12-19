@@ -102,6 +102,8 @@ class SearchObservation:
     shape_problems: List[str] = field(default_factory=list)
     engines_configured: List[str] = field(default_factory=list)
     degraded: bool = False
+    provider_contributions: Dict[str, Any] = field(default_factory=dict)
+    budget: Dict[str, Any] = field(default_factory=dict)
 
 
 @dataclass
@@ -195,11 +197,17 @@ class IraLensSystem(System):
                 "status": o.get("status", ""),
                 "kind": o.get("kind", ""),
                 "count": o.get("count", 0),
+                "attempts": o.get("attempts", 0),
+                "latency_seconds": o.get("latency_seconds"),
+                "retry_after": o.get("retry_after"),
+                "budget_scope": o.get("budget_scope", ""),
                 "detail": (o.get("detail") or "")[:200],
             }
             for o in payload.get("outcomes", [])
         ]
         observation.degraded = bool(payload.get("degraded"))
+        observation.provider_contributions = payload.get("provider_contributions") or {}
+        observation.budget = payload.get("budget") or {}
         observation.valid_shape, observation.shape_problems = validate_response_shape(payload)
         return observation
 
@@ -304,7 +312,15 @@ def score_query(entry: Dict[str, Any], observation: SearchObservation) -> Dict[s
         if matched_by:
             break
     paid_attempted = any(
-        outcome.get("engine") == "paid-backup" and outcome.get("status") != "skipped"
+        outcome.get("engine") == "paid-backup"
+        and (outcome.get("status") != "skipped"
+             or outcome.get("attempts", 0) > 0)
+        for outcome in observation.outcomes
+    )
+    keyed_attempted = any(
+        outcome.get("engine") in ("paid-backup", "brave", "tavily", "google-pse", "semantic-search")
+        and (outcome.get("status") in ("results", "empty", "failed")
+             or (outcome.get("status") == "skipped" and outcome.get("attempts", 0) > 0))
         for outcome in observation.outcomes
     )
     fresh = None
@@ -332,14 +348,18 @@ def score_query(entry: Dict[str, Any], observation: SearchObservation) -> Dict[s
         "result_count": len(observation.results),
         "available": bool(observation.results),
         "quality_hit": bool(matched_by),
-        # Conservative, query-level definition of paid-key replacement: the
-        # frozen gold predicate is met and the paid backup was not attempted.
+        # Conservative, query-level definition: gold matched and no keyed
+        # lane was attempted. It can undercount when a keyless result also
+        # matched independently; it cannot claim keyless replacement from a key.
         "paid_attempted": paid_attempted,
-        "free_quality_hit": bool(matched_by) and not paid_attempted,
+        "keyed_attempted": keyed_attempted,
+        "free_quality_hit": bool(matched_by) and not keyed_attempted,
         "matched_by": matched_by,
         "top5": [{"url": r.get("url", ""), "host": host_of(r.get("url", ""))}
                  for r in top],
         "outcomes": observation.outcomes,
+        "provider_contributions": observation.provider_contributions,
+        "budget": observation.budget,
         "reason": observation.reason,
         "error_type": observation.error_type,
         "error_detail": observation.error_detail,
@@ -461,24 +481,42 @@ def run_redundancy_phase(system: System, sample: Sequence[Dict[str, Any]], *,
                          engines: Sequence[str], log: Callable[[str], None]) -> Dict[str, Any]:
     per_engine: Dict[str, Dict[str, Any]] = {}
     solo_saver = {engine: 0 for engine in engines}
+    solo_quality_saver = {engine: 0 for engine in engines}
+    by_query: Dict[int, Dict[str, Dict[str, Any]]] = {}
     for engine in engines:
         successes = 0
+        quality_successes = 0
         latencies: List[float] = []
         for index, entry in enumerate(sample, start=1):
             observation = system.search(entry["query"], engines=[engine])
             latencies.append(observation.latency)
-            if observation.results:
+            available = bool(observation.results)
+            quality = score_query(entry, observation)["quality_hit"]
+            by_query.setdefault(index, {})[engine] = {"available": available, "quality": quality}
+            if available:
                 successes += 1
+            if quality:
+                quality_successes += 1
             if index % 15 == 0:
                 log(f"  redundancy {engine} {index}/{len(sample)}")
         per_engine[engine] = {
             "queries": len(sample),
             "successes": successes,
             "success_rate": round(successes / max(1, len(sample)), 4),
+            "quality_successes": quality_successes,
+            "quality_rate": round(quality_successes / max(1, len(sample)), 4),
             "p50_latency": percentile(latencies, 0.5),
             "p95_latency": percentile(latencies, 0.95),
         }
-    return {"engines": per_engine, "solo_saver": solo_saver, "sample_size": len(sample)}
+    for observations in by_query.values():
+        available = [engine for engine, data in observations.items() if data["available"]]
+        quality = [engine for engine, data in observations.items() if data["quality"]]
+        if len(available) == 1:
+            solo_saver[available[0]] += 1
+        if len(quality) == 1:
+            solo_quality_saver[quality[0]] += 1
+    return {"engines": per_engine, "solo_saver": solo_saver,
+            "solo_quality_saver": solo_quality_saver, "sample_size": len(sample)}
 
 
 def run_honesty_phase(system: System, search_records: Sequence[Dict[str, Any]], *,
@@ -643,6 +681,26 @@ def run_load_phase(system: System, entries: Sequence[Dict[str, Any]], *,
 
 
 # ---------------------------------------------------------------------- metrics
+def aggregate_provider_contributions(records: Sequence[Dict[str, Any]]) -> Dict[str, Any]:
+    """Sum per-query observations; an unattempted lane is never a contribution."""
+    fields = ("attempted_queries", "attempts", "queries_with_results", "empty", "failed", "skipped",
+              "raw_hits", "returned_results", "exclusive_results", "shared_results")
+    totals: Dict[str, Any] = {}
+    for record in records:
+        for name, data in (record.get("provider_contributions") or {}).items():
+            if not isinstance(data, dict):
+                continue
+            entry = totals.setdefault(name, {"index_family": data.get("index_family", ""),
+                                             **{key: 0 for key in fields}, "latency_seconds": 0.0})
+            for key in fields:
+                entry[key] += int(data.get(key) or 0)
+            if data.get("latency_seconds") is not None:
+                entry["latency_seconds"] += float(data["latency_seconds"])
+    for entry in totals.values():
+        entry["latency_seconds"] = round(entry["latency_seconds"], 4)
+    return totals
+
+
 def compute_metrics(*, search: Dict[str, Any], extraction: Dict[str, Any],
                     redundancy: Dict[str, Any], honesty: Dict[str, Any],
                     load: Optional[Dict[str, Any]], tests: Optional[Dict[str, Any]],
@@ -655,7 +713,7 @@ def compute_metrics(*, search: Dict[str, Any], extraction: Dict[str, Any],
     def rate(records: Sequence[Dict[str, Any]], key: str) -> Optional[float]:
         if not records:
             return None
-        return round(sum(1 for r in records if r[key]) / len(records), 4)
+        return round(sum(1 for r in records if r.get(key)) / len(records), 4)
 
     urls = extraction["urls"]
     scorable = [u for u in urls if u["counts_for_phrase_rate"]]
@@ -669,13 +727,24 @@ def compute_metrics(*, search: Dict[str, Any], extraction: Dict[str, Any],
     # engine_solo_success — the metric just refuses to count verticals as
     # independent general capacity.
     try:
-        from iralens.search.providers import is_general_index
+        from iralens.search.providers import index_family, is_general_index
     except Exception:  # pragma: no cover - harness without the package
         def is_general_index(_name: str) -> bool:
             return True
-    independent = sorted([name for name, value in engine_rates.items()
-                          if is_general_index(name)
-                          and value >= thresholds["redundancy_min_engine_success_rate"]])
+
+        def index_family(_name: str) -> str:
+            return ""
+    general = sorted(name for name, value in engine_rates.items()
+                     if is_general_index(name)
+                     and value >= thresholds["redundancy_min_engine_success_rate"])
+    # Bing/DDG and API/HTML transports share indexes. Unknown aggregators
+    # (e.g. SearXNG, Tavily) remain visible but cannot prove independence.
+    representatives: Dict[str, str] = {}
+    for name in general:
+        family = index_family(name)
+        if family and family not in representatives:
+            representatives[family] = name
+    independent = sorted(representatives.values())
 
     # Which phases produced observations in THIS invocation. Every verdict
     # downstream is scoped to its phase: an un-requested phase must report
@@ -706,6 +775,7 @@ def compute_metrics(*, search: Dict[str, Any], extraction: Dict[str, Any],
             [q for q in queries if not q.get("paid_attempted")], "quality_hit"),
         "queries_without_paid_attempt": sum(1 for q in queries if not q.get("paid_attempted")),
         "paid_backup_query_rate": rate(queries, "paid_attempted"),
+        "keyed_provider_query_rate": rate(queries, "keyed_attempted"),
         "quality_gap_dev_minus_heldout": (
             round((rate(dev, "quality_hit") or 0) - (rate(heldout, "quality_hit") or 0), 4)),
         "quality_by_category": {
@@ -743,7 +813,12 @@ def compute_metrics(*, search: Dict[str, Any], extraction: Dict[str, Any],
         "js_heavy_browser_fallback_used": sum(1 for u in js_urls if u["method"] == "browser"),
         "js_heavy_fallback_failures": sum(1 for u in js_urls if not u["js_fallback_ok"]),
         "engine_solo_success": engine_rates,
+        "general_engines_at_threshold": general,
         "independent_engines_at_threshold": independent,
+        "independent_index_families_at_threshold": sorted(representatives),
+        "solo_saver": redundancy.get("solo_saver", {}),
+        "solo_quality_saver": redundancy.get("solo_quality_saver", {}),
+        "provider_contributions": aggregate_provider_contributions(queries),
         "honesty_checks_passed": (sum(1 for c in honesty["checks"] if c["pass"]),
                                   len(honesty["checks"])),
         "honesty_all_pass": all(c["pass"] for c in honesty["checks"]),
@@ -810,7 +885,7 @@ def evaluate(metrics: Dict[str, Any], *, load: Optional[Dict[str, Any]],
         else "needs both dev and heldout observations", phase="search")
 
     independent = metrics["independent_engines_at_threshold"]
-    add("engine_redundancy", f">= {thresholds['redundancy_min_engines']} general indexes "
+    add("engine_redundancy", f">= {thresholds['redundancy_min_engines']} distinct general index families "
         f"with solo success >= {thresholds['redundancy_min_engine_success_rate']}",
         independent,
         None if not phases_ran.get("redundancy")
@@ -1017,7 +1092,7 @@ class SyntheticSystem(System):
 
     def __init__(self, profile: str = "good") -> None:
         self.profile = profile
-        self._engines = ["duckduckgo", "bing", "searxng"]
+        self._engines = ["duckduckgo", "bing", "mwmbl", "searxng"]
         self._by_query = {q["query"]: q for q in load_json(QUERIES_PATH)["queries"]}
         self._calls = 0
         self._reads = 0

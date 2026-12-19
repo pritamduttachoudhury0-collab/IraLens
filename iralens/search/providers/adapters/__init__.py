@@ -39,6 +39,16 @@ SPEC_BING = ProviderSpec(
     capabilities=ProviderCapabilities(site=EMULATED, date_filter=POST,
                                       locale=NATIVE, pagination=True),
 )
+SPEC_BRAVE_WEB = ProviderSpec(
+    id="brave-web", kind=KIND_KEYLESS,
+    capabilities=ProviderCapabilities(site=EMULATED, date_filter=POST,
+                                      locale=NATIVE, pagination=True),
+)
+SPEC_GOOGLE_WEB = ProviderSpec(
+    id="google-web", kind=KIND_KEYLESS,
+    capabilities=ProviderCapabilities(site=EMULATED, date_filter=POST,
+                                      locale=NATIVE, pagination=True),
+)
 SPEC_MOJEEK = ProviderSpec(
     id="mojeek", kind=KIND_KEYLESS,
     capabilities=ProviderCapabilities(site=EMULATED, date_filter=POST,
@@ -76,7 +86,7 @@ SPEC_GOOGLE_PSE = ProviderSpec(
 SPEC_MARGINALIA = ProviderSpec(
     id="marginalia", kind=KIND_KEYLESS,
     capabilities=ProviderCapabilities(site=EMULATED, date_filter=POST,
-                                      verticals=("indie-web",), pagination=False),
+                                      verticals=("indie-web",), pagination=True),
 )
 SPEC_MWMBL = ProviderSpec(
     id="mwmbl", kind=KIND_KEYLESS,
@@ -103,7 +113,7 @@ SPEC_WAYBACK = ProviderSpec(
 
 #: The full mesh catalog. Registry order is the deterministic tie-break.
 SPECS: List[ProviderSpec] = [
-    SPEC_DUCKDUCKGO, SPEC_BING, SPEC_MOJEEK, SPEC_SEARXNG,
+    SPEC_DUCKDUCKGO, SPEC_BING, SPEC_BRAVE_WEB, SPEC_GOOGLE_WEB, SPEC_MOJEEK, SPEC_SEARXNG,
     SPEC_BRAVE, SPEC_TAVILY, SPEC_GOOGLE_PSE,
     SPEC_MARGINALIA, SPEC_MWMBL, SPEC_STRACT,
     SPEC_COMMON_CRAWL, SPEC_WAYBACK,
@@ -119,8 +129,10 @@ def build_mesh_backends() -> Dict[str, Any]:
     from .mwmbl import MwmblBackend
     from .stract import StractBackend
     from .tavily import TavilyBackend
+    from ...engines.brave_web import BraveWebBackend
+    from ...engines.google_web import GoogleWebBackend
 
-    backends = (BraveBackend(), TavilyBackend(), GooglePseBackend(),
+    backends = (BraveWebBackend(), GoogleWebBackend(), BraveBackend(), TavilyBackend(), GooglePseBackend(),
                 MarginaliaBackend(), MwmblBackend(), StractBackend(),
                 CommonCrawlBackend())
     return {b.name: b for b in backends}

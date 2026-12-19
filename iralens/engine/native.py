@@ -21,11 +21,14 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 from .. import errors
+from ..handoff import DEFAULT_HANDOFF_MODE, normalize_handoff_mode
 from ..proc import utf8_env
 from ..security import public_message
 from .._internal.browser_engine.mcp_server import (
     CAPTCHA_KEY_ENV_VAR,
     CAPTCHA_PROVIDER_ENV_VAR,
+    HANDOFF_ENV_VAR,
+    HANDOFF_TIMEOUT_ENV_VAR,
     PROXY_ENV_VAR,
 )
 from .locate import find_engine
@@ -54,6 +57,28 @@ def classify_engine_error(text: str) -> errors.IraLensError:
     text = str(text)
     while text.startswith("Error: "):
         text = text[len("Error: "):]
+    if text.startswith("{"):
+        try:
+            payload = json.loads(text)
+        except (TypeError, ValueError):
+            payload = None
+        if isinstance(payload, dict) and payload.get("error") in ("human_verification_required", "verification_required"):
+            if payload["error"] == "human_verification_required":
+                return errors.HumanVerificationRequiredError(
+                    str(payload.get("message") or "human verification is required"),
+                    handoff_id=str(payload.get("handoff_id") or ""),
+                    screenshot_path=str(payload.get("screenshot_path") or ""),
+                    challenge=payload.get("challenge") if isinstance(payload.get("challenge"), dict) else {},
+                    resume_hint=str(payload.get("resume_hint") or ""),
+                    instruction=str(payload.get("instruction") or ""), expires_at=str(payload.get("expires_at") or ""),
+                    screenshot_warnings=payload.get("screenshot_warnings") if isinstance(payload.get("screenshot_warnings"), list) else [],
+                    hint=str(payload.get("hint") or ""), detail=str(payload.get("detail") or ""),
+                )
+            return errors.VerificationRequiredError(
+                str(payload.get("message") or "the site requires verification"), hint=str(payload.get("hint") or ""),
+                detail=str(payload.get("detail") or ""), verdict=payload.get("verification"),
+                url=str(payload.get("url") or ""),
+            )
     low = text.lower()
     msg = public_message(text)
 
@@ -159,6 +184,7 @@ class BrowserEngine:
         # so the two locks can never deadlock.
         self._lifecycle_lock = threading.RLock()
         self._restored_state = False
+        self._state_mtime: Optional[float] = None
         self._startup_failure: Optional[errors.EngineUnavailableError] = None
         #: What the running engine reported in its `initialize` response.
         #: Empty until the handshake completes.
@@ -228,6 +254,12 @@ class BrowserEngine:
             captcha_key = self.config.get("captcha_api_key")
             if captcha_key:
                 child_extra[CAPTCHA_KEY_ENV_VAR] = str(captcha_key)
+            handoff = self.config.get("challenge.handoff", self.config.get("challenge_handoff", DEFAULT_HANDOFF_MODE))
+            if handoff is not None:
+                child_extra[HANDOFF_ENV_VAR] = normalize_handoff_mode(handoff)
+            handoff_timeout = self.config.get("challenge.handoff_timeout_seconds", self.config.get("challenge_handoff_timeout_seconds", 900))
+            if handoff_timeout is not None:
+                child_extra[HANDOFF_TIMEOUT_ENV_VAR] = str(handoff_timeout)
             ua = self.config.get("user_agent")
             if ua:
                 argv += ["--user-agent", str(ua)]
@@ -285,6 +317,23 @@ class BrowserEngine:
             self.capability_warnings.append(
                 "stealth was requested but is not active: " + reason
             )
+
+    def handoff_status(self) -> Dict[str, Any]:
+        """What the selected engine actually says, or what the bundled launcher proves."""
+        reported = self.capabilities.get("human_handoff")
+        if isinstance(reported, dict):
+            return dict(reported)
+        path = find_engine(self.config)
+        if path is not None:
+            try:
+                with path.open("rb") as handle:
+                    head = handle.read(4096)
+                if b"iralens._internal.browser_engine.mcp_server" in head:
+                    return {"supported": True, "screenshot": "dom", "pixel_perfect": False,
+                            "note": "bundled runtime; not yet started"}
+            except OSError:
+                pass
+        return {"supported": None, "note": "the selected engine has not reported human handoff capability"}
 
     def stealth_status(self) -> Dict[str, Any]:
         """Whether stealth is active, and why not, for `doctor` output."""
@@ -458,6 +507,10 @@ class BrowserEngine:
     def call(self, tool: str, args: Optional[dict] = None, timeout: int = _DEFAULT_TIMEOUT) -> Any:
         """Invoke one engine tool; returns parsed text JSON when applicable."""
         self.start()
+        if tool == "browser_challenge_pause" or (tool == "browser_navigate" and (args or {}).get("handoff") == "ask"):
+            reported = self.capabilities.get("human_handoff")
+            if isinstance(reported, dict) and reported.get("supported") is False:
+                raise errors.OperationUnsupportedError("the selected browser engine does not support human handoff")
         result = self._rpc("tools/call", {"name": tool, "arguments": args or {}}, timeout=timeout)
         return self._unwrap(result, tool)
 
@@ -529,6 +582,11 @@ class BrowserEngine:
         if self._restored_state or self.session is None:
             self._restored_state = True
             return
+        path = getattr(self.session, "engine_state_file", None)
+        try:
+            self._state_mtime = path.stat().st_mtime_ns if path is not None and path.exists() else None
+        except OSError:
+            self._state_mtime = None
         state = self.session.load_engine_state()
         if state:
             try:
@@ -538,9 +596,54 @@ class BrowserEngine:
         self._restored_state = True
 
     # ------------------------------------------------- high-level operations
-    def navigate(self, url: str, wait_until: str = "load", timeout: int = _DEFAULT_TIMEOUT) -> Any:
+    def navigate(self, url: str, wait_until: str = "load", timeout: int = _DEFAULT_TIMEOUT,
+                 *, handoff: Optional[str] = None, handoff_timeout: Optional[float] = None) -> Any:
         args: Dict[str, Any] = {"url": url, "waitUntil": wait_until, "timeout": timeout}
+        if handoff is None:
+            handoff = (self.config.get("challenge.handoff", self.config.get("challenge_handoff", DEFAULT_HANDOFF_MODE))
+                       if self.config is not None else DEFAULT_HANDOFF_MODE)
+        handoff = normalize_handoff_mode(handoff)
+        if handoff_timeout is None and handoff == "ask" and self.config is not None:
+            raw = self.config.get("challenge.handoff_timeout_seconds", self.config.get("challenge_handoff_timeout_seconds", None))
+            if raw is not None:
+                try:
+                    handoff_timeout = float(raw)
+                except (TypeError, ValueError):
+                    pass
+        if handoff is not None:
+            args["handoff"] = handoff
+            reported = self.capabilities.get("human_handoff")
+            if handoff == "ask" and isinstance(reported, dict) and reported.get("supported") is False:
+                raise errors.OperationUnsupportedError("the selected browser engine does not support human handoff")
+        if handoff_timeout is not None:
+            args["handoff_timeout"] = handoff_timeout
         return self.call("browser_navigate", args, timeout=timeout + 5)
+
+    def pause_handoff(self, challenge: Dict[str, Any], html: str = "", *,
+                      handoff_timeout: Optional[float] = None) -> Any:
+        args: Dict[str, Any] = {"challenge": challenge, "html": html}
+        if handoff_timeout is not None:
+            args["handoff_timeout"] = handoff_timeout
+        return self.call("browser_challenge_pause", args, timeout=70)
+
+    def resume_challenge(self, handoff_id: str) -> Any:
+        # A separate CLI process may have imported cookies and persisted them
+        # before signalling done. Merge that state into the live browser first.
+        if self.session is not None:
+            path = getattr(self.session, "engine_state_file", None)
+            try:
+                stamp = path.stat().st_mtime_ns if path is not None and path.exists() else None
+            except OSError:
+                stamp = None
+            if stamp is not None and stamp != self._state_mtime:
+                state = self.session.load_engine_state()
+                if state:
+                    try:
+                        self.call("browser_set_storage_state", {"state": state}, timeout=15)
+                        self._state_mtime = stamp
+                    except Exception:
+                        pass
+        return self.call("browser_challenge_resume", {"handoff_id": handoff_id}, timeout=70)
 
     def snapshot(self, max_chars: int = 4000) -> Any:
         return self.call("browser_snapshot", {"max_chars": max_chars})
@@ -643,12 +746,22 @@ class BrowserEngine:
     def cookies_get(self) -> Any:
         return _as_list(self.call("browser_get_cookies", {}))
 
-    def cookies_set(self, name: str, value: str, domain: str = "", path: str = "/") -> Any:
+    def cookies_set(self, name: str, value: str, domain: str = "", path: str = "/", *,
+                    secure: Optional[bool] = None, http_only: Optional[bool] = None,
+                    same_site: Optional[str] = None, expires: Optional[int] = None) -> Any:
         args: Dict[str, Any] = {"name": name, "value": value}
         if domain:
             args["domain"] = domain
         if path:
             args["path"] = path
+        if secure is not None:
+            args["secure"] = secure
+        if http_only is not None:
+            args["http_only"] = http_only
+        if same_site is not None:
+            args["same_site"] = same_site
+        if expires is not None:
+            args["expires"] = expires
         return self.call("browser_set_cookie", args)
 
     def cookies_clear(self) -> Any:
@@ -712,6 +825,8 @@ class BrowserEngine:
             # visible wherever engine state is reported.
             if self.capability_warnings:
                 health["warnings"] = list(self.capability_warnings)
+            if isinstance(self.capabilities.get("human_handoff"), dict):
+                health["human_handoff"] = dict(self.capabilities["human_handoff"])
             stealth = self.stealth_status()
             if stealth.get("requested") or stealth.get("active"):
                 health["stealth"] = {

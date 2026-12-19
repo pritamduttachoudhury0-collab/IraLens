@@ -21,8 +21,10 @@ from datetime import date
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from .. import content_guard
-from ..errors import PageUnavailableError, SourceUnavailableError
+from ..errors import IraLensError, PageUnavailableError, SourceUnavailableError, VerificationRequiredError
+from ..model import Artifact
 from ..search.schema import FilterError, SearchResponse
+from ..security import public_message
 from ..search.urls import domain_of
 from ..search.ranking import today_utc
 from ..search.reformulate import reformulate
@@ -34,7 +36,7 @@ from .schema import Claim, Contradiction, EvidenceSource, ResearchOptions, Resea
 from .synthesis import build_statements
 
 SearchFn = Callable[[str], SearchResponse]
-ReadFn = Callable[[str], str]
+ReadFn = Callable[[str], Any]
 
 STOP_COVERAGE = "coverage_reached"
 STOP_BUDGET = "budget_exhausted"
@@ -95,6 +97,7 @@ class ResearchPlanner:
         steps: List[Dict[str, Any]] = []
         rounds_log: List[Dict[str, Any]] = []
         pages: Dict[str, str] = {}
+        page_metadata: Dict[str, Dict[str, Any]] = {}
         used: List[str] = []
         contested: List[List[str]] = []
         stop = STOP_ROUNDS
@@ -148,7 +151,7 @@ class ResearchPlanner:
                     if text not in src.queries:
                         src.queries.append(text)
 
-            self._read_top(question, sources, options.read_top_n, pages, today)
+            self._read_top(question, sources, options.read_top_n, pages, today, page_metadata)
             analysis = self.analyze(question, sources, today)
             contested = [c.subject_terms for c in analysis[1]]
             coverage = self._coverage(sources, options.min_sources, question)
@@ -169,6 +172,8 @@ class ResearchPlanner:
         flags = sorted({f for s_ in sources.values() for f in s_.security_flags}
                        | {f for c in claims for f in c.security_flags})
         trace = {"steps": steps, "pages": pages, "rounds": rounds_log, "today": today.isoformat()}
+        if page_metadata:
+            trace["page_metadata"] = page_metadata
         return ResearchReport(
             question=question,
             stop_reason=stop,
@@ -202,9 +207,17 @@ class ResearchPlanner:
                 return SearchResponse.from_dict(by_query[text])
             raise SourceUnavailableError("replay: query was not recorded", detail=text)
 
-        def read(url: str) -> str:
+        def read(url: str) -> Any:
             if url in trace["pages"]:
-                return trace["pages"][url]
+                return {"content": trace["pages"][url], "metadata": trace.get("page_metadata", {}).get(url, {})}
+            meta = trace.get("page_metadata", {}).get(url, {})
+            if meta.get("error"):
+                saved = meta["error"]
+                if isinstance(saved, dict) and saved.get("error") == "verification_required":
+                    raise VerificationRequiredError(str(saved.get("message") or "replay: verification was required"),
+                        hint=str(saved.get("hint") or ""), detail=str(saved.get("detail") or ""),
+                        verdict=saved.get("verification"), url=url)
+                raise PageUnavailableError("replay: page was not recorded", detail=str(saved))
             raise PageUnavailableError("replay: page was not recorded", detail=url)
 
         rounds = {r["round"]: r["candidates"] for r in trace.get("rounds", [])}
@@ -220,7 +233,8 @@ class ResearchPlanner:
 
     # -------------------------------------------------------------- pieces
     def _read_top(self, question: str, sources: Dict[str, EvidenceSource], top_n: int,
-                  pages: Dict[str, str], today: date) -> None:
+                  pages: Dict[str, str], today: date, page_metadata: Optional[Dict[str, Dict[str, Any]]] = None) -> None:
+        page_metadata = page_metadata if page_metadata is not None else {}
         for src in sources.values():
             src.score, src.score_breakdown = score_source(
                 question, url=src.url, title=src.title, snippet=src.snippet,
@@ -233,9 +247,41 @@ class ResearchPlanner:
                             key=lambda s_: (-s_.score, s_.url))[:top_n]
         for src in candidates:
             try:
-                content = self.reader(src.url) or ""
-            except Exception:
+                value = self.reader(src.url)
+                if isinstance(value, Artifact):
+                    content = value.content or ""
+                    metadata = {**value.metadata, **value.provenance}
+                elif isinstance(value, dict):
+                    content = str(value.get("content") or "")
+                    raw_metadata = value.get("metadata")
+                    metadata = raw_metadata if isinstance(raw_metadata, dict) else {}
+                    raw_provenance = value.get("provenance")
+                    if isinstance(raw_provenance, dict):
+                        metadata = {**metadata, **raw_provenance}
+                else:
+                    content = str(value or "")
+                    metadata = {}
+                if metadata:
+                    challenge_meta = metadata.get("challenge")
+                    challenge_meta = challenge_meta if isinstance(challenge_meta, dict) else {}
+                    stamp = metadata.get("read_after_operator_verification_at") or metadata.get("operator_verified_at") or challenge_meta.get("read_after_operator_verification_at")
+                    if isinstance(stamp, str) and stamp:
+                        src.read_after_operator_verification_at = stamp
+                        src.operator_verified = True
+                        src.handoff_id = str(metadata.get("handoff_id") or challenge_meta.get("handoff_id") or "")
+                        page_metadata[src.url] = {"read_after_operator_verification_at": stamp,
+                                                   "handoff_id": src.handoff_id, "operator_verified": True}
+                    if isinstance(metadata.get("challenge"), dict):
+                        src.challenge = metadata["challenge"]
+                        page_metadata.setdefault(src.url, {})["challenge"] = src.challenge
+            except Exception as exc:
                 content = ""
+                data = exc.to_dict() if isinstance(exc, IraLensError) else {"error": "read_failed", "message": public_message(exc)}
+                page_metadata[src.url] = {"error": data}
+                verification = data.get("verification")
+                if isinstance(verification, dict):
+                    src.challenge = verification
+                    src.handoff_id = str(verification.get("handoff_id") or "")
             if content.strip():
                 # Truncate once, at read time, so the analysis and the replay
                 # trace see exactly the same text.
@@ -335,6 +381,12 @@ class ResearchPlanner:
         read_failed = sum(1 for s_ in sources.values() if s_.read_status == "read_failed")
         if read_failed:
             out.append(f"{read_failed} page(s) could not be read.")
+        operator_reads = sum(1 for s_ in sources.values() if s_.operator_verified)
+        if operator_reads:
+            out.append(f"{operator_reads} source(s) were read after human operator verification; see provenance timestamps.")
+        human_failed = sum(1 for s_ in sources.values() if s_.challenge.get("solver") == "human-operator" and s_.challenge.get("outcome") == "failed")
+        if human_failed:
+            out.append(f"{human_failed} source(s) still required verification after human handoff, timeout or abort; see provenance.")
         if contradictions:
             out.append("Contradictions are heuristic candidates, not verified conflicts.")
         if not sources:
@@ -359,7 +411,13 @@ class ResearchPlanner:
                 if sid in sources:
                     g.edge(qid, f"src:{sid}", "returned")
         for sid, src in sources.items():
-            g.node(f"src:{sid}", "source", url=src.url, title=src.title, read_status=src.read_status)
+            info: Dict[str, Any] = {"url": src.url, "title": src.title, "read_status": src.read_status}
+            if src.operator_verified:
+                info.update(operator_verified=True, read_after_operator_verification_at=src.read_after_operator_verification_at,
+                            handoff_id=src.handoff_id)
+            if src.challenge:
+                info["challenge"] = src.challenge
+            g.node(f"src:{sid}", "source", **info)
         for c in claims:
             g.node(f"claim:{c.id}", "claim", text=c.text)
             g.edge(f"src:{c.source_id}", f"claim:{c.id}", "states")

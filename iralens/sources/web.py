@@ -32,12 +32,14 @@ from ..cache import ResponseCache
 from ..extract import extract_title, html_to_markdown, looks_like_pdf, pdf_to_text
 from ..errors import (
     ExtractionError,
+    HumanVerificationRequiredError,
     IraLensError,
     OperationTimeoutError,
     PageUnavailableError,
     VerificationRequiredError,
     classify_http_status,
 )
+from ..handoff import normalize_handoff_mode, safe_report
 from ..model import Artifact
 from ..reliability import HOST_RATE_LIMITER, TRANSPORT_HEALTH
 from ..security import normalize_public_http_url, public_message, safe_urlopen
@@ -96,6 +98,19 @@ def _is_antibot_page(body: bytes) -> bool:
     return (captcha_warning and challenge_structure) or cloudflare_block
 
 
+def _reject_http_error_challenge(exc: urllib.error.HTTPError, url: str) -> None:
+    if exc.code not in (401, 403, 429, 503):
+        return
+    try:
+        raw = exc.read(64 * 1024)
+    except Exception:
+        return
+    if not raw:
+        return
+    headers: Dict[str, object] = {str(k): v for k, v in exc.headers.items()} if getattr(exc, "headers", None) is not None else {}
+    _reject_if_challenge(raw, url=url, http_status=exc.code, headers=headers)
+
+
 def _reject_if_challenge(body: bytes, *, url: str = "",
                          http_status: Optional[int] = None,
                          headers: Optional[Dict[str, object]] = None) -> None:
@@ -109,7 +124,7 @@ def _reject_if_challenge(body: bytes, *, url: str = "",
     """
     verdict = challenge.detect(body, http_status=http_status, headers=headers)
     if verdict.detected and verdict.confident:
-        raise VerificationRequiredError(
+        error = VerificationRequiredError(
             f"the site requires interactive verification ({verdict.kind})",
             hint=("this is not a transport problem: retrying or rendering will "
                   "not complete an interactive check. Try a different source, or "
@@ -118,6 +133,10 @@ def _reject_if_challenge(body: bytes, *, url: str = "",
             verdict=verdict,
             url=url,
         )
+        # Private, bounded input for a static handoff screenshot; never part
+        # of the public error or record. The browser may see different HTML.
+        error._challenge_html = body[:64 * 1024]  # type: ignore[attr-defined]
+        raise error
 
 
 #: Link-label characters (markdown `[label](url)`) as a share of the text.
@@ -269,6 +288,7 @@ def read_with_static_reader(
                           headers={"User-Agent": _UA, "Accept": "text/plain"}) as resp:
             body = _read_body_with_deadline(resp, limit, deadline)
     except urllib.error.HTTPError as exc:
+        _reject_http_error_challenge(exc, url)
         raise _classify_http_error(exc, mode="static", layer="reader") from exc
     except (OperationTimeoutError, ExtractionError):
         raise
@@ -365,6 +385,7 @@ def read_direct(
             )
     except urllib.error.HTTPError as exc:
         _note_retry_after(exc, host)
+        _reject_http_error_challenge(exc, safe_url)
         raise _classify_http_error(exc, mode="static", layer="origin") from exc
     except (OperationTimeoutError, ExtractionError):
         raise
@@ -527,8 +548,8 @@ class WebSource(Source):
                 ocr_max_pages=settings.pdf_ocr_max_pages,
                 ocr_language=settings.pdf_ocr_language,
             ), "direct"
-        except (PageUnavailableError, OperationTimeoutError, ExtractionError):
-            if not settings.read_remote_reader_enabled:
+        except (PageUnavailableError, OperationTimeoutError, ExtractionError) as exc:
+            if isinstance(exc, VerificationRequiredError) or not settings.read_remote_reader_enabled:
                 raise
         markdown = read_with_static_reader(
             url,
@@ -598,13 +619,23 @@ class WebSource(Source):
             f"({getattr(cause, 'error_type', 'page_unavailable')})")
         return artifact
 
+    def read_after_handoff(self, url: str, context: "Context", navigation: Dict[str, Any],
+                           max_chars: int = 20000) -> Artifact:
+        """Extract from the same refetched tab, without a second navigation."""
+        return self._read_url_live(url, context, mode="browser", max_chars=max_chars, _navigation=navigation)
+
     def _read_url_live(self, url: str, context: "Context", mode: str = "auto",
-                       max_chars: int = 20000) -> Artifact:
+                       max_chars: int = 20000, *, _navigation: Optional[Dict[str, Any]] = None) -> Artifact:
         safe_url = normalize_public_http_url(url)
         settings = Settings.from_config(context.config)
+        handoff_options = getattr(context, "handoff_options", None)
+        handoff = handoff_options() if callable(handoff_options) else {}
+        handoff_mode = normalize_handoff_mode(handoff.get("handoff", settings.challenge_handoff))
+        handoff_timeout = handoff.get("handoff_timeout", settings.challenge_handoff_timeout_seconds)
         cache = ResponseCache(enabled=settings.cache_enabled)
         static_failure: Optional[IraLensError] = None
         static_artifact: Optional[Artifact] = None
+        static_verification: Optional[VerificationRequiredError] = None
         # Clear any transport metadata left by an earlier read on this thread.
         # The artifact builder no longer reads it, but nothing else should
         # inherit it either.
@@ -660,12 +691,20 @@ class WebSource(Source):
                 # "verify you are human" page, so it stops here and the caller
                 # gets a typed, machine-readable verdict instead.
                 if isinstance(exc, VerificationRequiredError):
-                    raise
-                static_failure = exc
-                TRANSPORT_HEALTH.record(
-                    urllib.parse.urlsplit(safe_url).netloc.lower(), "static", ok=False)
-                if mode == "static":
-                    raise
+                    verdict = exc.verdict.to_dict() if hasattr(exc.verdict, "to_dict") else exc.verdict
+                    kind = verdict.get("kind") if isinstance(verdict, dict) else ""
+                    if handoff_mode == "ask" and kind in (challenge.KIND_CAPTCHA, challenge.KIND_BOT_CHALLENGE):
+                        static_verification = exc
+                        mode = "browser"  # use the same browser to capture and later enter an answer
+                    else:
+                        raise
+                else:
+                    static_failure = exc
+                if static_verification is None:
+                    TRANSPORT_HEALTH.record(
+                        urllib.parse.urlsplit(safe_url).netloc.lower(), "static", ok=False)
+                    if mode == "static":
+                        raise
 
         # A static read that succeeded but produced an app shell (or almost no
         # text) has not read the page: the useful text is rendered client-side.
@@ -698,8 +737,22 @@ class WebSource(Source):
             try:
                 # Browser reads are never cached: the browser may hold session state.
                 engine = context.engine()
-                nav_info = engine.navigate(safe_url)
+                if _navigation is not None:
+                    nav_info = _navigation
+                elif handoff_mode == "ask":
+                    nav_info = engine.navigate(safe_url, handoff="ask", handoff_timeout=handoff_timeout)
+                else:
+                    nav_info = engine.navigate(safe_url, handoff="off")
                 nav_dict: Dict[str, Any] = nav_info if isinstance(nav_info, dict) else {}
+                if static_verification is not None:
+                    verdict = static_verification.verdict.to_dict() if hasattr(static_verification.verdict, "to_dict") else static_verification.verdict
+                    raw_report = nav_dict.get("challenge")
+                    report: Dict[str, Any] = raw_report if isinstance(raw_report, dict) else {}
+                    if not report.get("kind") or report.get("kind") == challenge.KIND_NONE:
+                        raw = getattr(static_verification, "_challenge_html", b"")
+                        engine.pause_handoff({**(verdict if isinstance(verdict, dict) else {}), "page_url": safe_url},
+                                             html=raw.decode("utf-8", errors="replace") if isinstance(raw, bytes) else "",
+                                             handoff_timeout=handoff_timeout)
                 status_code: Optional[int] = (
                     int(nav_dict["status_code"])
                     if isinstance(nav_dict.get("status_code"), int)
@@ -716,6 +769,16 @@ class WebSource(Source):
                         "the page contained no readable text",
                         detail="empty_response",
                     )
+                if handoff_mode == "ask" or _navigation is not None:
+                    try:
+                        _reject_if_challenge(content.encode("utf-8", errors="ignore"), url=safe_url,
+                                             http_status=status_code)
+                    except VerificationRequiredError as exc:
+                        verdict = exc.verdict.to_dict() if hasattr(exc.verdict, "to_dict") else exc.verdict
+                        if _navigation is None and handoff_mode == "ask" and isinstance(verdict, dict) and verdict.get("kind") in (challenge.KIND_CAPTCHA, challenge.KIND_BOT_CHALLENGE):
+                            engine.pause_handoff({**verdict, "page_url": safe_url}, html=content,
+                                                 handoff_timeout=handoff_timeout)
+                        raise
                 if _is_soft_404(content):
                     raise PageUnavailableError(
                         "the page appears not to exist (soft 404)",
@@ -785,9 +848,15 @@ class WebSource(Source):
                 # When the page met a challenge, say so: whether it was
                 # cleared, solved, or left standing is part of how this read
                 # happened.
-                challenge = nav_dict.get("challenge")
-                if isinstance(challenge, dict) and challenge.get("kind"):
-                    metadata["challenge"] = challenge
+                challenge_report = nav_dict.get("challenge")
+                if isinstance(challenge_report, dict) and challenge_report.get("kind"):
+                    metadata["challenge"] = (safe_report(challenge_report) if challenge_report.get("solver") == "human-operator"
+                                             else challenge_report)
+                    if challenge_report.get("solver") == "human-operator":
+                        if challenge_report.get("handoff_id"):
+                            metadata["handoff_id"] = str(challenge_report["handoff_id"])
+                        if challenge_report.get("read_after_operator_verification_at"):
+                            metadata["read_after_operator_verification_at"] = str(challenge_report["read_after_operator_verification_at"])
                 if title_clipped:
                     metadata["title_truncated"] = True
                 if status_code is not None:
@@ -802,6 +871,14 @@ class WebSource(Source):
                     "final_url": final_url,
                     "redirected": redirected,
                 }
+                if isinstance(challenge_report, dict) and challenge_report.get("solver") == "human-operator":
+                    provenance["challenge"] = safe_report(challenge_report)
+                    if challenge_report.get("handoff_id"):
+                        provenance["handoff_id"] = str(challenge_report["handoff_id"])
+                    if challenge_report.get("read_after_operator_verification_at"):
+                        stamp = str(challenge_report["read_after_operator_verification_at"])
+                        provenance["read_after_operator_verification_at"] = stamp
+                        provenance["operator_verified_at"] = stamp
                 if status_code is not None:
                     provenance["status_code"] = status_code
                 if content_type is not None:
@@ -844,6 +921,13 @@ class WebSource(Source):
                 )
             except Exception as browser_exc:
                 TRANSPORT_HEALTH.record(host, "browser", ok=False)
+                if isinstance(browser_exc, HumanVerificationRequiredError):
+                    raise
+                if handoff_mode == "ask" and isinstance(browser_exc, VerificationRequiredError):
+                    raise
+                if static_verification is not None:
+                    static_verification.hint = (static_verification.hint + "; browser handoff unavailable: " + public_message(browser_exc))[:400]
+                    raise static_verification from browser_exc
                 if static_artifact is not None:
                     # The static read produced text; never turn a usable read into
                     # a failure because the optional renderer is unavailable.

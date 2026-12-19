@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""Mojeek backend: offline parser tests + tertiary default fallback."""
+"""Mojeek backend: offline parser and explicit opt-in registration."""
 from iralens.search.engines import build_backends
 from iralens.search.engines.mojeek import parse_results_page
 from iralens.settings import Settings
@@ -22,9 +22,9 @@ def test_mojeek_parser_extracts_hits():
     assert "partnership firm" in page.hits[0]["snippet"]
 
 
-def test_mojeek_registered_as_tertiary_default_fallback():
+def test_mojeek_registered_as_explicit_opt_in():
     assert "mojeek" in build_backends()
-    assert Settings().search_engines.index("mojeek") == 2
+    assert "mojeek" not in Settings().search_engines
     assert Settings().search_engines[-1] == "semantic-search"
 
 
