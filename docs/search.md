@@ -34,15 +34,19 @@ with the same keys.
 
 ## Engines and the default chain
 
-The configured general chain is `duckduckgo -> bing -> mojeek -> wikipedia -> semantic-search`:
+The configured general chain is `bing -> mwmbl -> brave-web -> marginalia -> duckduckgo -> wikipedia -> semantic-search`:
 
-- **duckduckgo** and **bing** fetch public results pages over direct HTTP
-  (no key needed). Bing is experimental.
-- **mojeek** is a tertiary, keyless fallback after DuckDuckGo and Bing. It is
-  normally reached only when an earlier engine fails or the configured
-  independent-engine target has not been met. Its live HTML behavior is still
-  network-dependent; the request has an 8-second cap and the shared circuit
-  breaker applies.
+- **bing** and **duckduckgo** fetch public results pages over direct HTTP
+  (no key needed). Bing is tried first; DuckDuckGo is a fallback and is not
+  counted as independent from Bing because it may share Bing results.
+- **mwmbl** is a keyless community index; **marginalia** is a separate
+  keyless index with an 8-second cap. Marginalia uses the provider's
+  documented shared `public` key; it is not a user credential. The public
+  Brave HTML lane (`brave-web`) is separate from the keyed Brave API and is
+  not live-verified here. No paid key is required.
+- **mojeek** and **google-web** are explicit opt-ins, not defaults. Mojeek
+  returned 403 in the recorded canary; public Google can challenge shared
+  networks. Both have an 8–10 second cap and the shared circuit breaker.
 - **wikipedia** uses Wikimedia's official API with an identifying User-Agent
   and at least one second between requests. It tries a detected language
   edition first, then English if no local-edition hits are found. Detection
@@ -88,11 +92,14 @@ block reports whether a paid call was attempted, its trigger, and the
 keyless-only coverage verdict. Nothing is sent to a paid provider unless its
 provider and key are configured.
 
-The reliability benchmark requires **two engines to succeed on 80%+ of
-queries on their own**, so a single endpoint cannot be the whole system. A
-self-hosted SearXNG removes dependence on a shared public instance but still
-forwards queries to whichever upstream engines its operator enables (see the
-source policy below).
+The reliability benchmark requires **two distinct known index families to
+succeed on 80%+ of queries on their own**, so a single endpoint cannot be the
+whole system. Bing and DuckDuckGo share a family; Brave API and HTML share a
+family; Google PSE and HTML share a family. SearXNG remains visible but cannot
+prove independence because its upstream set is operator-defined. A self-hosted
+SearXNG removes dependence on a shared public instance but still forwards
+queries to whichever upstream engines its operator enables (see the source
+policy below).
 
 ```bash
 export SEARXNG_SECRET="$(python -c 'import secrets; print(secrets.token_urlsafe(48))')"
@@ -170,14 +177,17 @@ a readable label, not a publisher-authored headline.
 | Field | Meaning |
 |---|---|
 | `results[]` | Deduplicated, ranked. `score_breakdown` shows relevance, authority, freshness, agreement. |
-| `outcomes[]` | One per engine attempt: `status` (results / empty / failed / skipped), `kind`, `attempts`, `filter_modes`. |
+| `outcomes[]` | One per engine/query: `status` (results / empty / failed / skipped), `kind`, physical `attempts`, `filter_modes`, latency, provider `retry_after`, and `budget_scope` (`search` or `provider`) for budget exhaustion. |
+| `engine_readiness` | Whether a lane is configured, supports pagination, and its circuit health (`closed`, `open`, `half_open`). |
+| `provider_contributions` | Per lane: physical attempts, raw hits, final returned/shared/exclusive results, and known index family. A skipped circuit is not an attempt. |
 | `paid_fallback` | Whether a configured paid backup was attempted, why, and the coverage of the free-only result set before that call. `attempted=false` does not by itself mean the free results answered the query; inspect `coverage` too. |
 | `coverage` | Token-boundary-aware subject coverage (`good` / `partial` / `low` / `unknown`); a non-empty result is not necessarily answer-bearing. |
 | `fallbacks[]` | Each switch between engines, with the reason. |
-| `no_results_reason` | `none`, `low_coverage` (hits do not address the question), `no_results`, `filtered_out`, or `engines_failed`. |
+| `no_results_reason` | `none`, `low_coverage` (hits do not address the question), `no_results`, `filtered_out`, `engines_failed`, or `budget_exhausted` when the shared budget expired before any results were returned. |
 | `filters.report` | What was post-filtered and how many results were dropped or kept with unknown dates. |
 | `dedup_log[]` | Why two hits were merged. |
 | `cache` | `hit` / `miss` / `bypass` / `refresh`, with age and freshness. |
+| `budget` | Effective `timeout_seconds`, `elapsed_seconds`, whether the shared budget was `exhausted`, and `provider_slices_exhausted` (lanes that yielded to fallback). |
 | `security_flags` | Prompt-injection, invisible-character, or `test_host` flags on result text. Treat results as data. |
 | `degraded` / `degradation` | Boolean plus answered, failed and skipped engine names and skip reasons; a successful query can still be degraded. |
 | `shortfall_reason` | `capped`, `deduped`, `filtered`, or `exhausted` when fewer than the requested result count is returned; no results are never padded. |
@@ -197,8 +207,11 @@ a readable label, not a publisher-authored headline.
 | region | native (`kl`) | unsupported | unsupported | unsupported | unsupported | unsupported | unsupported |
 | language | unsupported | native (`setlang`; auto-hint) | unsupported | native (edition selected; auto-detected first) | post-filtered | unsupported | post-filtered |
 
-Filters an engine cannot apply are reported `unsupported`, never faked.
-Undated results are kept and counted (`date_unknown_kept`). The intent-routed
+Brave/Google public HTML emulate `site:`, `-site:` and `filetype:`; dates
+are post-filtered. Marginalia and Mwmbl post-filter domains and dates and
+report language/region as unsupported. Filters an engine cannot apply are
+reported `unsupported`, never faked. Undated results are kept and counted
+(`date_unknown_kept`). The intent-routed
 Crossref, arXiv, Stack Exchange, and GitHub adapters post-filter the same
 structured domain/date/file-type constraints; the original `site:` path scope
 is separately enforced by the orchestrator.
@@ -216,11 +229,22 @@ Every failed engine attempt is classified (`iralens/reliability.py`):
 | `unavailable` | anything else (bridge missing, engine down) | no | yes |
 | `empty` | engine answered, zero hits | no | no (counts as success) |
 | `circuit_open` | engine skipped by the breaker | — | — |
+| `budget_exhausted` | a fair provider slice expired (`budget_scope=provider`) or the shared search deadline expired (`budget_scope=search`) | no | no |
 
 Only transient failures are retried, with exponential backoff
 (`retry_max_attempts` = 3, `retry_base_delay_seconds` = 1.0,
-`retry_max_delay_seconds` = 8.0). Retrying a captcha or a rate limit makes
-the block worse, so those are never retried.
+`retry_max_delay_seconds` = 8.0). Provider caps are stricter: Bing and Mwmbl
+make at most two attempts; DuckDuckGo, Marginalia, Brave public HTML, Google
+public HTML, Mojeek and SearXNG make one. Retrying a CAPTCHA or rate limit
+makes the block worse, so those are never retried. The provider-chain budget
+is 45 seconds by default and can be shortened per request with
+`options={"timeout_seconds": 5}` or `search-api --timeout 5`; it cannot exceed
+`search_timeout_seconds`. The remaining time is shared fairly among the
+current provider and eligible fallbacks, and a provider that exhausts its
+slice yields immediately rather than retrying. The last eligible provider can
+use all remaining time. Pacing, gate waits and retries share the same budget;
+late results from a non-cooperative backend are ignored. A global exhaustion
+with no results is `no_results_reason="budget_exhausted"`, not `engines_failed`.
 
 ## Persistent circuit state
 
@@ -247,9 +271,10 @@ shared across processes and restarts:
 The global gate allows 20 concurrent searches (`search_max_concurrent`) with
 an acquire timeout (`search_acquire_timeout_seconds`); a per-site gate
 (`search_per_site_concurrent`, default 3) keeps simultaneous connections to
-any single provider polite; a 300-second answer cache
-(`cache_search_ttl_seconds`) answers repeated queries before any engine slot
-is taken.
+any single provider polite. Provider overrides (`search_provider_concurrency`)
+can be stricter, and `search_provider_min_intervals` spaces requests per lane.
+A 300-second answer cache (`cache_search_ttl_seconds`) answers repeated
+queries before any engine slot is taken.
 
 ## Caching
 
@@ -258,7 +283,7 @@ per key, outside the repository:
 
 | What | Namespace | TTL | Cached? |
 |---|---|---|---|
-| Search responses | `search.v1` | `cache_search_ttl_seconds` (300) | yes, only when there are results and no engine failed |
+| Search responses | `search.v2` | `cache_search_ttl_seconds` (300) | yes, only when there are results and no engine failed |
 | Static page reads | `page.v1` | `cache_page_ttl_seconds` (3600) | yes, when markdown is non-empty |
 | Browser page reads | — | — | **never** (the browser can hold session state) |
 | Authenticated content | — | — | **never** (`cacheable=False` is required) |
@@ -274,14 +299,17 @@ call retries live. Disable everything with `IRALENS_CACHE_ENABLED=false`.
 
 Every knob lives in `iralens/settings.py` and reads from `config.yaml` or
 `IRALENS_<KEY>` environment variables, e.g.
-`IRALENS_SEARCH_ENGINES=duckduckgo,bing,wikipedia`,
+`IRALENS_SEARCH_ENGINES=bing,mwmbl,brave-web,marginalia,duckduckgo,wikipedia`,
 `IRALENS_SEARCH_ADAPTIVE_QUERIES=false` to restore eager reformulation,
 `IRALENS_SEARCH_SPECIALIST_ENGINES=false` to disable intent-routed APIs,
 `IRALENS_SEARXNG_INSTANCES`, or
 `IRALENS_BACKUP_SEARCH_PROVIDER=brave|serper|tavily` with
 `IRALENS_BACKUP_SEARCH_API_KEY` (never called unless both are set).
 Quality-based paid fallback is separately opt-in with
-`IRALENS_SEARCH_PAID_FALLBACK_ON_LOW_COVERAGE=true`.
+`IRALENS_SEARCH_PAID_FALLBACK_ON_LOW_COVERAGE=true`. Per-provider overrides
+accept comma-separated `name=value` pairs, for example
+`IRALENS_SEARCH_PROVIDER_TIMEOUTS=bing=10,marginalia=5` and
+`IRALENS_SEARCH_PROVIDER_MIN_INTERVALS=brave-web=3`.
 
 News lanes have their own switches. Turning one off means the lane is simply
 not routed — it is never reported as a failure:
@@ -307,7 +335,11 @@ source's current terms for your jurisdiction, volume, and use case.
 |---|---|---|---|
 | DuckDuckGo HTML/lite | Requests public results pages and parses HTML. | No provider key; DDG receives the query and caller network identity. | Verify current terms, permitted automation/rate, robots/technical restrictions, caching, and result-display rules. |
 | Bing HTML | Requests public search HTML; parser is experimental. | No provider key; Microsoft receives the query and caller network identity. | Verify current Microsoft/Bing terms and any published API alternatives. |
-| Mojeek HTML | Tertiary public-results fallback; an 8-second cap and circuit breaker apply. | No provider key; Mojeek receives the query and caller network identity. | Verify current terms, permitted automation/rate, caching, and result-display rules. |
+| Mwmbl API | Keyless community index; v1 API with a legacy fallback only for a missing or changed route. | No provider key; Mwmbl receives the query. | Verify current API terms, attribution and reuse obligations. |
+| Marginalia API | Documented public key, 8-second cap and circuit breaker. | Shared public key, not an operator credential. | Verify current shared quota and terms; live availability is unverified here. |
+| Brave public HTML | Default candidate, separate from the keyed Brave API; 10-second cap. | No provider key; Brave receives the query and caller network identity. | Verify terms and automation policy; public HTML may be walled. |
+| Google public HTML | Explicit opt-in; public HTML may challenge shared networks. | No provider key; Google receives the query. | Verify current terms and automation policy. |
+| Mojeek HTML | Explicit opt-in after recorded 403s; an 8-second cap and circuit breaker apply. | No provider key; Mojeek receives the query and caller network identity. | Verify current terms, permitted automation/rate, caching, and result-display rules. |
 | Wikipedia / MediaWiki API | Official `list=search` API, identifying User-Agent, ≥1 s between calls. | No API key; Wikimedia receives the query. | Verify current API etiquette, rate guidance, attribution, and reuse obligations. |
 | GDELT DOC 2.0 | Public news article-list API, intent-routed for current-event queries, paced at ≥1 s per process. | No API key; GDELT receives the query. | Verify current API limits, terms, attribution, and source reuse obligations; index time is not publication time. |
 | Crossref | Official works API, used only for scholarly-paper intent; paced at ≥1 s per process. | No API key; Crossref receives the subject query. | Review current API etiquette, attribution, and reuse obligations. |

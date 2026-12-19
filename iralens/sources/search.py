@@ -266,6 +266,12 @@ class SearchSource(Source):
             exclude_urls=tuple(params.get("exclude_urls") or ()),
         )
         response = engine.search(query, filters=SearchFilters(), options=options, context=context)
+        if response.no_results_reason == "budget_exhausted":
+            raise SearchEnginesFailedError(
+                "web search budget exhausted before any backend returned results",
+                hint="increase search_timeout_seconds or use fewer engines",
+                detail="budget_exhausted",
+            )
         if response.no_results_reason == "engines_failed":
             raise SearchEnginesFailedError(
                 "web search failed on every backend",

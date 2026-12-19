@@ -54,7 +54,8 @@ iralens/
   proc.py          subprocess runner + honest health probing
   cli.py           `iralens` command
   api.py           `iralens-api` / `iralens serve` HTTP service
-  mcp_server.py    IraLens MCP server (49 tools at v0.3.1)
+  mcp_server.py    IraLens MCP server (public operations and human handoff tools)
+  handoff.py       owner-only durable records; public status and private operator signals
   engine/          spawns the engine binary, classifies its errors, exports state
   _internal/
     browser_engine/
@@ -115,6 +116,24 @@ internally maintained browser subsystem under
   timeout (default 15 s) and heap cap (256 MB), 10 MB navigation body cap,
   20-hop redirect limit with per-hop SSRF re-validation, and deterministic
   subprocess termination on `IraLens.close()`.
+
+## Human verification handoff
+
+Human handoff is on by default (`challenge.handoff=ask`; `on` is an alias).
+Set it to `off` to disable it. The browser engine and public facade share an
+owner-only durable store; a private `.response`
+file transports an operator answer or done signal between CLI processes. The
+original browser operation remains alive, resumes in the same tab/session,
+and refetches before returning content. Successful results carry a UTC
+`read_after_operator_verification_at` timestamp. `HumanVerificationRequiredError`
+is a typed pause (not an ordinary failure); status, resolve, and abort are
+exposed in Python, CLI, MCP and HTTP. CAPTCHA or bot-check interstitials may
+hand off; access denial and authentication are still honest failures.
+
+Screenshots are bounded, local DOM approximations: text, controls, and images
+are captured as a PNG; cross-origin iframe content and inaccessible images
+produce warnings. They are not pixel-perfect browser renders. The screenshot
+path is a local owner-only file, not a public URL.
 
 ## Unified data model
 

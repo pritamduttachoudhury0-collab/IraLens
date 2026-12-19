@@ -63,7 +63,7 @@ class _Engine:
         self.markdown_text = markdown
         self.navigated = []
 
-    def navigate(self, url):
+    def navigate(self, url, **kwargs):
         self.navigated.append(url)
         return {"status_code": self.status, "final_url": url, "title": "blocked"}
 

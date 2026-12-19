@@ -132,6 +132,29 @@ def test_nested_search_options_and_filter_types_are_validated(api_server):
         assert status == 400 and error["error"] == "invalid_input"
 
 
+def test_search_timeout_option_is_forwarded_and_validated(api_server):
+    server, lens = api_server
+    status, _response = _request(
+        server, "POST", "/v1/search", body={"query": "solar", "options": {"timeout_seconds": 0.25}},
+        headers={"X-API-KEY": "test-api-token"},
+    )
+    assert status == 200 and lens.queries[-1][2]["timeout_seconds"] == 0.25
+    status, _response = _request(
+        server, "POST", "/v1/search", body={"query": "solar", "timeout_seconds": 1.5},
+        headers={"X-API-KEY": "test-api-token"},
+    )
+    assert status == 200 and lens.queries[-1][2]["timeout_seconds"] == 1.5
+    status, _response = _request(
+        server, "GET", "/v1/search?q=solar&timeout=0.5", headers={"X-API-KEY": "test-api-token"},
+    )
+    assert status == 200 and lens.queries[-1][2]["timeout_seconds"] == 0.5
+    status, error = _request(
+        server, "POST", "/v1/search", body={"query": "solar", "options": {"timeout_seconds": 0}},
+        headers={"X-API-KEY": "test-api-token"},
+    )
+    assert status == 400 and error["error"] == "invalid_input"
+
+
 def test_read_route_and_request_validation(api_server):
     server, _lens = api_server
     status, page = _request(

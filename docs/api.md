@@ -41,6 +41,22 @@ the IraLens API. `IRALENS_HOME` is a named volume, so caches and persistent
 health state survive restarts. Build and smoke-test the image on your target
 host before relying on it; see `KNOWN_LIMITATIONS.md`.
 
+## Human verification handoff
+
+`POST /v1/read` enables human handoff by default. It accepts optional
+`handoff: "ask"` (also `"on"`) or `"off"`, and `handoff_timeout` (seconds).
+When a CAPTCHA or bot-check interstitial requires a human, the API
+returns HTTP `202` and `human_verification_required`, with handoff ID, local
+owner-only screenshot path, challenge, resume hint and expiry. The original API
+process stays alive. `GET /v1/challenges` lists public status;
+`GET /v1/challenges/{id}` checks one; `GET /v1/challenges/{id}/screenshot`
+serves the PNG (also linked as `screenshot_url` in the `202` response);
+`POST /v1/challenges/{id}/resolve` accepts
+`{"answer":"..."}` or `{"done":true}`; `POST /v1/challenges/{id}/abort` aborts
+it. These routes use the same API authentication as reads. Public status never
+contains the operator answer. The operation result is available in status after
+success; no automatic bypass is performed.
+
 ## Routes
 
 | Method / path | Auth | Purpose |
@@ -55,10 +71,18 @@ host before relying on it; see `KNOWN_LIMITATIONS.md`.
 | `GET /metrics` | yes when configured | Process-local Prometheus counters and latency histogram. No query text is used as a metric label. |
 
 Search accepts either `query` or `q`, plus `max_results`/`limit`/`count`/`num`,
-`filters`, `options`, and optional `engines`. Limits and query validation are
-identical to the Python API. A search for which every source failed returns
-HTTP `503` **and** a structured body whose `no_results_reason` is
-`engines_failed`; an honest zero-results answer is HTTP `200`.
+`filters`, `options`, and optional `engines`. The optional `timeout_seconds`
+can be supplied in `options` or at the top level; GET also accepts
+`timeout_seconds` or `timeout` as a query parameter. It is a positive number
+of seconds (fractional values are supported) and cannot exceed the configured
+`search_timeout_seconds` (45 by default). The remaining budget is shared by
+providers, pacing, gate waits and retries; `budget` reports the effective
+limit, elapsed time, global exhaustion, and provider slices that yielded to
+fallback. Limits and query validation are identical to the Python API. A
+search for which every source failed returns HTTP `503` **and** a structured
+body whose `no_results_reason` is `engines_failed`; a globally exhausted
+search without results also returns `503`, but reports `budget_exhausted`.
+An honest zero-results answer is HTTP `200`.
 
 Example native call:
 
@@ -67,7 +91,7 @@ curl -sS http://localhost:8000/v1/search \
   -H "Authorization: Bearer $IRALENS_API_KEY" \
   -H 'Content-Type: application/json' \
   -d '{"query":"solar cell efficiency","max_results":5,
-       "options":{"cache":"bypass"},
+       "options":{"cache":"bypass","timeout_seconds":10},
        "filters":{"include_domains":["nrel.gov"]}}'
 ```
 

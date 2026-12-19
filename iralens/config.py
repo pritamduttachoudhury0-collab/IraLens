@@ -104,22 +104,70 @@ class Config:
             self._data = {}
 
     def get(self, key: str, default: Any = None) -> Any:
-        env_val = os.environ.get(f"IRALENS_{key.upper()}")
-        if env_val is not None and env_val != "":
-            return env_val
-        value = self._data.get(key, default)
-        return value
+        env_names = [f"IRALENS_{key.upper()}", f"IRALENS_{key.upper().replace('.', '_')}"]
+        if key.startswith("challenge_"):
+            env_names.append(f"IRALENS_{key.upper().replace('CHALLENGE_', 'CHALLENGE.', 1)}")
+        for name in dict.fromkeys(env_names):
+            env_val = os.environ.get(name)
+            if env_val is not None and env_val != "":
+                return env_val
+        if key in self._data:
+            return self._data[key]
+        if "." in key:
+            node: Any = self._data
+            for part in key.split("."):
+                if not isinstance(node, dict) or part not in node:
+                    return self._data.get(key.replace(".", "_"), default)
+                node = node[part]
+            return node
+        if key.startswith("challenge_"):
+            return self.get(key.replace("challenge_", "challenge.", 1), default)
+        return default
 
     def set(self, key: str, value: Any) -> None:
         if self.read_only:
             raise ConfigError("config is read-only in this context")
-        self._data[key] = value
+        if "." in key:
+            if key in self._data:
+                self._data[key] = value
+            else:
+                parts = key.split(".")
+                node: Any = self._data
+                for part in parts[:-1]:
+                    if not isinstance(node.get(part), dict):
+                        node[part] = {}
+                    node = node[part]
+                node[parts[-1]] = value
+            alias = key.replace(".", "_")
+            if key.startswith("challenge.") and alias in self._data:
+                self._data[alias] = value
+        else:
+            self._data[key] = value
+            if key.startswith("challenge_"):
+                node = self._data.get("challenge")
+                nested = key.replace("challenge_", "", 1)
+                if isinstance(node, dict) and nested in node:
+                    node[nested] = value
         _atomic_write_yaml(self.path, self._data)
 
     def delete(self, key: str) -> None:
         if self.read_only:
             raise ConfigError("config is read-only in this context")
         self._data.pop(key, None)
+        if "." in key:
+            parts = key.split(".")
+            node: Any = self._data
+            for part in parts[:-1]:
+                if not isinstance(node.get(part), dict):
+                    break
+                node = node[part]
+            else:
+                node.pop(parts[-1], None)
+            self._data.pop(key.replace(".", "_"), None)
+        elif key.startswith("challenge_"):
+            node = self._data.get("challenge")
+            if isinstance(node, dict):
+                node.pop(key.replace("challenge_", "", 1), None)
         _atomic_write_yaml(self.path, self._data)
 
     def to_dict(self) -> dict:

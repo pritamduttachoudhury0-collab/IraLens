@@ -38,13 +38,28 @@ UNSUPPORTED = "unsupported"
 #: their own verticals is not. Common Crawl is excluded too — it is a URL
 #: index, not a keyword index (its honesty: URL existence, not relevance).
 GENERAL_INDEXES: Tuple[str, ...] = (
-    "duckduckgo", "bing", "mojeek", "searxng",
+    "duckduckgo", "bing", "mojeek", "searxng", "brave-web", "google-web",
     "brave", "tavily", "google-pse", "marginalia", "mwmbl", "stract",
 )
+
+#: Conservative index families. DDG mixes its own and Bing results, so it
+#: cannot establish independence from Bing. SearXNG and Tavily are aggregators
+#: whose upstream set is not known here. Brave API/HTML and Google PSE/HTML
+#: are separate transports for the same index, never two independent sources.
+INDEX_FAMILIES = {
+    "bing": "bing", "duckduckgo": "bing", "mojeek": "mojeek",
+    "marginalia": "marginalia", "mwmbl": "mwmbl", "stract": "stract",
+    "brave": "brave", "brave-web": "brave", "google-pse": "google",
+    "google-web": "google",
+}
 
 
 def is_general_index(engine_id: str) -> bool:
     return engine_id in GENERAL_INDEXES
+
+
+def index_family(engine_id: str) -> str:
+    return INDEX_FAMILIES.get(engine_id, "")
 
 
 @dataclass(frozen=True)
@@ -103,6 +118,11 @@ class ProviderSpec:
     #: long-tail) — the small daily free quota of a quality equalizer is not
     #: spent on easy queries.
     reserved_for_hard_queries: bool = False
+    index_family: str = ""
+
+    def __post_init__(self) -> None:
+        if not self.index_family:
+            object.__setattr__(self, "index_family", index_family(self.id))
 
     def to_dict(self) -> Dict[str, object]:
         return {
@@ -113,6 +133,7 @@ class ProviderSpec:
             "general": self.general,
             "requires_key": self.requires_key,
             "reserved_for_hard_queries": self.reserved_for_hard_queries,
+            "index_family": self.index_family,
         }
 
 

@@ -38,8 +38,8 @@ if str(REPO) not in sys.path:
 from iralens.search.providers.adapters import build_mesh_backends  # noqa: E402
 from iralens.search.schema import SearchFilters  # noqa: E402
 
-DEFAULT_LANES = ("duckduckgo", "bing", "mojeek", "marginalia", "mwmbl",
-                 "stract", "common-crawl", "brave", "tavily", "google-pse")
+DEFAULT_LANES = ("bing", "mwmbl", "brave-web", "marginalia", "duckduckgo",
+                 "mojeek", "google-web", "common-crawl", "brave", "tavily", "google-pse")
 PROBE_QUERIES = ("solar cell efficiency",)
 PROBE_SITE_QUERIES = ("site:example.com test",)
 _SECRET = re.compile(r"(?i)(key|token|secret|password|authorization)=([^&\"'\s]+)")
@@ -62,21 +62,33 @@ def _capture_lane(lane: str, backend: Any, query: str, filters: SearchFilters,
                   context: Any) -> Dict[str, Any]:
     """One real request through the lane's own adapter; record raw or refusal."""
     module = sys.modules.get(type(backend).__module__)
-    original = getattr(module, "fetch_url_text", None)
+    # HTML lanes import `fetch_serp_html`, while API lanes import
+    # `fetch_url_text`. Intercept the function actually called by the adapter;
+    # patching only the latter previously lost Bing/DDG's raw HTML entirely.
+    transport = next((name for name in ("fetch_url_text", "fetch_serp_html")
+                      if module is not None and callable(getattr(module, name, None))), "")
+    original = getattr(module, transport) if transport else None
     recorded: Dict[str, Any] = {}
 
-    def recording_fetch(url, **kwargs):
+    def recording_fetch(*args, **kwargs):
+        # HTML helper signature is (context, url, timeout); API transport is
+        # (url, ...). Keep the exact call shape so tests and real lanes agree.
+        url = args[1] if transport == "fetch_serp_html" else args[0]
         recorded["request"] = {
             "url": sanitize(url),
             "headers": sanitize_headers(kwargs.get("headers")),
             "body": sanitize((kwargs.get("data") or b"").decode("utf-8", "replace")),
         }
-        text = original(url, **kwargs)
+        if len(args) >= 3 and transport == "fetch_serp_html":
+            recorded["request"]["timeout"] = args[2]
+        elif "timeout" in kwargs:
+            recorded["request"]["timeout"] = kwargs["timeout"]
+        text = original(*args, **kwargs)
         recorded["response"] = text
         return text
 
     if original is not None and module is not None:
-        module.fetch_url_text = recording_fetch
+        setattr(module, transport, recording_fetch)
     try:
         hits = backend.search(backend.build_query(query, filters), filters, 5, context)
         return {"lane": lane, "query": query, "ok": True,
@@ -91,7 +103,7 @@ def _capture_lane(lane: str, backend: Any, query: str, filters: SearchFilters,
                 "detail": sanitize(str(getattr(exc, "detail", "")))[:200]}
     finally:
         if original is not None and module is not None:
-            module.fetch_url_text = original
+            setattr(module, transport, original)
 
 
 def write_capture(out_dir: Path, payload: Dict[str, Any]) -> Path:

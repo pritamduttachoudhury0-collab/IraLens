@@ -605,7 +605,7 @@ def test_without_stealth_the_page_is_untouched(server: str):
 # ------------------------------------------------------------------ challenges
 def test_a_captcha_page_is_reported_not_returned(server: str):
     """A challenge page is not content."""
-    engine = ObscuraNativeEngine(allow_private=True, stealth=True)
+    engine = ObscuraNativeEngine(allow_private=True, stealth=True, handoff="off")
     try:
         with pytest.raises(VerificationRequiredError):
             engine.navigate(f"{server}/captcha", timeout=20)
@@ -641,7 +641,7 @@ def test_a_solved_captcha_is_entered_into_the_page(server: str, monkeypatch):
             seen["provider"] = info.provider
             return "SOLVED-TOKEN"
 
-    engine = ObscuraNativeEngine(allow_private=True, stealth=True)
+    engine = ObscuraNativeEngine(allow_private=True, stealth=True, handoff="off")
     engine.context.solver = _FakeSolver()
     try:
         engine.navigate(f"{server}/captcha", timeout=20)

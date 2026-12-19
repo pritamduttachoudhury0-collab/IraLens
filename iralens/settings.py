@@ -10,10 +10,16 @@ DECISIONS.md.
 
 from __future__ import annotations
 
+import math
 from dataclasses import MISSING, dataclass, field, fields
 from typing import Any, Dict, Tuple
 
+from .handoff import DEFAULT_HANDOFF_MODE, normalize_handoff_mode
 from .reliability import HOST_RATE_LIMITER
+from .provider_policy import (
+    DEFAULT_PROVIDER_CONCURRENCY, DEFAULT_PROVIDER_INTERVALS,
+    DEFAULT_PROVIDER_RETRIES, DEFAULT_PROVIDER_TIMEOUTS, policy_mapping,
+)
 
 DEFAULT_AUTHORITY: Dict[str, float] = {
     ".gov": 0.9, ".gov.in": 0.9, ".nic.in": 0.9,
@@ -27,25 +33,31 @@ DEFAULT_SEARXNG_INSTANCES: Tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
+class ChallengeSettings:
+    handoff: str = DEFAULT_HANDOFF_MODE
+    handoff_timeout_seconds: float = 900.0
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "handoff", normalize_handoff_mode(self.handoff))
+
+
+@dataclass(frozen=True)
 class Settings:
     # --- engines / fallback ------------------------------------------------
-    # Keyless sources first, with an independent crawler-based fallback before
-    # Wikipedia. The optional semantic bridge runs last; the operator-configured
-    # SearXNG instance is inserted before Bing, and paid backup is opt-in.
-    #: Default chain: the keyless general lanes first (three HTML lanes plus
-    #: the mesh's independent indexes — diversity is the point), then the
-    #: intent lanes. Marginalia/Mwmbl carry redundancy when a provider walls
-    #: the HTML lanes (M1 gate: >= 3 general indexes with solo success >=
-    #: threshold — counted over GENERAL_INDEXES only). Stract is NOT here:
-    #: its search service was retired (repository archived 2026; verified
-    #: live 2026-12-15 — see docs/search.md). The adapter stays registered
-    #: for self-hosted Stract instances.
-    search_engines: Tuple[str, ...] = ("duckduckgo", "bing", "mojeek",
-                                       "marginalia", "mwmbl",
-                                       "wikipedia", "semantic-search")
+    # Keyless general indexes first; Bing and Mwmbl led the last frozen
+    # canary, and Brave's public HTML and Marginalia provide separate indexes.
+    # DDG remains a fallback (it may share Bing results); Mojeek and Google
+    # public HTML are explicit opt-ins. The optional semantic bridge runs last.
+    # Stract's public service is retired; its adapter is not a default lane.
+    search_engines: Tuple[str, ...] = ("bing", "mwmbl", "brave-web", "marginalia",
+                                       "duckduckgo", "wikipedia", "semantic-search")
     search_min_engines: int = 2            # engines queried for cross-engine agreement
     search_max_results: int = 8
-    search_timeout_seconds: int = 45       # per engine navigation/extraction budget
+    search_timeout_seconds: float = 45.0  # global provider-chain ceiling; fair slices share it
+    search_provider_timeouts: Dict[str, float] = field(default_factory=lambda: dict(DEFAULT_PROVIDER_TIMEOUTS))
+    search_provider_min_intervals: Dict[str, float] = field(default_factory=lambda: dict(DEFAULT_PROVIDER_INTERVALS))
+    search_provider_concurrency: Dict[str, int] = field(default_factory=lambda: dict(DEFAULT_PROVIDER_CONCURRENCY))
+    search_provider_retries: Dict[str, int] = field(default_factory=lambda: dict(DEFAULT_PROVIDER_RETRIES))
     search_max_query_chars: int = 400      # longer queries are rejected
     #: Stop reformulating after the answerability/coverage gate is satisfied.
     #: If the first SERP is weak or short, the next query form is tried.
@@ -70,6 +82,9 @@ class Settings:
     # Local-first reading: direct fetch + stdlib extraction is the
     # default; the remote reader (r.jina.ai) is OFF and opt-in only.
     read_remote_reader_enabled: bool = False
+    # --- human verification -------------------------------------------------
+    challenge_handoff: str = DEFAULT_HANDOFF_MODE  # ask (on) | off; never automatic
+    challenge_handoff_timeout_seconds: float = 900.0  # 15 minutes, 0 = immediate
     # --- ranking ------------------------------------------------------------
     weight_relevance: float = 0.4
     weight_authority: float = 0.2
@@ -191,24 +206,57 @@ class Settings:
     contested_penalty: float = 0.3
 
     def __post_init__(self) -> None:
+        try:
+            object.__setattr__(self, "challenge_handoff", normalize_handoff_mode(self.challenge_handoff))
+        except ValueError as exc:
+            raise ValueError("challenge.handoff must be off, ask, or on") from exc
+        if not math.isfinite(self.challenge_handoff_timeout_seconds) or self.challenge_handoff_timeout_seconds < 0:
+            raise ValueError("challenge.handoff_timeout_seconds must be finite and non-negative")
+        try:
+            search_timeout = float(self.search_timeout_seconds)
+        except (TypeError, ValueError, OverflowError):
+            raise ValueError("search_timeout_seconds must be finite and positive") from None
+        if not math.isfinite(search_timeout) or search_timeout <= 0:
+            raise ValueError("search_timeout_seconds must be finite and positive")
+        object.__setattr__(self, "search_timeout_seconds", search_timeout)
+        for name, defaults, integer in (
+            ("search_provider_timeouts", DEFAULT_PROVIDER_TIMEOUTS, False),
+            ("search_provider_min_intervals", DEFAULT_PROVIDER_INTERVALS, False),
+            ("search_provider_concurrency", DEFAULT_PROVIDER_CONCURRENCY, True),
+            ("search_provider_retries", DEFAULT_PROVIDER_RETRIES, True),
+        ):
+            object.__setattr__(self, name, policy_mapping(getattr(self, name), defaults, integer=integer))
         # The polite per-host pacing is process-wide, so it is configured
         # from the settings that are actually in force.
         HOST_RATE_LIMITER.min_interval = max(0.0, float(self.web_host_min_interval_seconds))
         HOST_RATE_LIMITER.default_min_interval = HOST_RATE_LIMITER.min_interval
         HOST_RATE_LIMITER.max_cooldown = max(0.0, float(self.web_host_max_interval_seconds))
 
+    @property
+    def challenge(self) -> ChallengeSettings:
+        return ChallengeSettings(self.challenge_handoff, self.challenge_handoff_timeout_seconds)
+
     @classmethod
     def from_config(cls, config: Any = None) -> "Settings":
         values: Dict[str, Any] = {}
         for f in fields(cls):
             default = f.default_factory() if f.default_factory is not MISSING else f.default
-            raw = config.get(f.name, default) if config is not None else default
+            key = f.name.replace("challenge_", "challenge.", 1) if f.name.startswith("challenge_") else f.name
+            missing = object()
+            raw = config.get(key, missing) if config is not None else missing
+            if raw is missing and config is not None and key.startswith("challenge."):
+                raw = config.get(f.name, missing)
+            if raw is missing:
+                raw = default
             values[f.name] = _coerce(raw, default)
         return cls(**values)
 
 
 def _coerce(raw: Any, default: Any) -> Any:
     if isinstance(default, dict):
+        if "marginalia" in default:
+            integer = all(isinstance(v, int) and not isinstance(v, bool) for v in default.values())
+            return policy_mapping(raw, default, integer=integer)
         if isinstance(raw, dict):
             return {str(k): float(v) for k, v in raw.items()}
         return dict(default)

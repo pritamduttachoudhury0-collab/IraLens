@@ -12,6 +12,7 @@ requests. It is shared through `IraLens`. Concurrency is capped by
 
 from __future__ import annotations
 
+import time
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 from typing import Any, Dict, List, Optional, Sequence
@@ -20,7 +21,8 @@ from .. import content_guard
 from ..cache import ResponseCache
 import re
 from ..config import state_dir
-from ..reliability import CircuitBreaker, ConcurrencyGate, PerSiteConcurrencyGate, PersistentCircuitBreaker, RetryPolicy
+from ..provider_policy import BUDGET_PROVIDER, BUDGET_SEARCH, KIND_BUDGET_EXHAUSTED
+from ..reliability import CircuitBreaker, ConcurrencyGate, PerSiteConcurrencyGate, PersistentCircuitBreaker, ProviderPacer, RetryPolicy, failure_kind
 from ..security import normalize_public_http_url
 from ..settings import Settings
 from .coverage import assess_coverage
@@ -37,7 +39,7 @@ from .ranking import (
 from ..model import Artifact
 from .reformulate import DEFAULT_SYNONYMS
 from .reformulate import reformulate as _reformulate
-from .schema import FilterError, RankedResult, SearchFilters, SearchHit, SearchOptions, SearchResponse
+from .schema import EngineOutcome, FilterError, RankedResult, SearchFilters, SearchHit, SearchOptions, SearchResponse
 from .freshness_extract import extract_date
 from .urls import (canonical_url, domain_matches, domain_of, is_test_host,
                     scope_matches, unwrap_wrapper)
@@ -47,7 +49,54 @@ from .urls import (canonical_url, domain_matches, domain_of, is_test_host,
 #: never silently dropped — but they must not outrank clean content.
 _FLAGGED_RELEVANCE_FACTOR = 0.5
 
-_CACHE_NS = "search.v1"
+_CACHE_NS = "search.v2"
+
+
+def _budget_diagnostics(seconds: float, started: float, outcomes: List[Any]) -> Dict[str, Any]:
+    return {
+        "timeout_seconds": seconds,
+        "elapsed_seconds": round(max(0.0, time.monotonic() - started), 4),
+        "exhausted": any(o.kind == KIND_BUDGET_EXHAUSTED and getattr(o, "budget_scope", "") in ("", BUDGET_SEARCH)
+                         for o in outcomes),
+        "provider_slices_exhausted": sorted({o.engine for o in outcomes
+                                             if o.kind == KIND_BUDGET_EXHAUSTED
+                                             and getattr(o, "budget_scope", "") == BUDGET_PROVIDER}),
+    }
+
+
+def provider_contributions(outcomes: List[Any], results: List[RankedResult],
+                           readiness: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+    """Separate attempted calls, raw hits and final exclusive/shared results.
+
+    A backend can return many raw hits yet contribute zero final results. A
+    skipped circuit is not an attempt. This is per response, not a live
+    quality claim; benchmark labels are scored separately.
+    """
+    from .providers.base import index_family
+    names = list(dict.fromkeys([*(readiness or {}), *(o.engine for o in outcomes)]))
+    report: Dict[str, Any] = {}
+    for name in names:
+        own = [o for o in outcomes if o.engine == name]
+        attempts = [o for o in own if o.status in ("results", "empty", "failed") or o.attempts > 0]
+        latencies = [o.latency_seconds for o in own if o.latency_seconds is not None]
+        returned = [r for r in results if name in r.engines]
+        report[name] = {
+            "index_family": index_family(name),
+            "configured": bool((readiness or {}).get(name, {}).get("available", True)),
+            "attempted_queries": sum(o.attempts > 0 for o in attempts),
+            "attempts": sum(max(0, o.attempts) for o in attempts),
+            "queries_with_results": sum(o.status == "results" for o in own),
+            "empty": sum(o.status == "empty" for o in own),
+            "failed": sum(o.status == "failed" for o in own),
+            "skipped": sum(o.status == "skipped" for o in own),
+            "raw_hits": sum(o.count for o in own if o.status == "results"),
+            "returned_results": len(returned),
+            "exclusive_results": sum(len(r.engines) == 1 for r in returned),
+            "shared_results": sum(len(r.engines) > 1 for r in returned),
+            "last_kind": own[-1].kind if own else "not_attempted",
+            "latency_seconds": round(sum(latencies), 4) if latencies else None,
+        }
+    return report
 
 
 class SearchEngine:
@@ -62,12 +111,16 @@ class SearchEngine:
         breaker: Optional[CircuitBreaker] = None,
         synonyms: Optional[Dict[str, List[str]]] = None,
         quota: Optional[Any] = None,
+        pacer: Optional[ProviderPacer] = None,
     ) -> None:
         self.settings = settings
         self.backends = backends or build_backends()
         self.cache = cache or ResponseCache(enabled=settings.cache_enabled)
         self.gate = gate or ConcurrencyGate(settings.search_max_concurrent, settings.search_acquire_timeout_seconds)
-        self.site_gate = site_gate or PerSiteConcurrencyGate(settings.search_per_site_concurrent, settings.search_acquire_timeout_seconds)
+        self.site_gate = site_gate or PerSiteConcurrencyGate(
+            settings.search_per_site_concurrent, settings.search_acquire_timeout_seconds,
+            limits=settings.search_provider_concurrency)
+        self.pacer = pacer or ProviderPacer(settings.search_provider_min_intervals)
         self.synonyms = synonyms
         self.policy = RetryPolicy(settings.retry_max_attempts, settings.retry_base_delay_seconds,
                                   settings.retry_max_delay_seconds)
@@ -93,6 +146,8 @@ class SearchEngine:
             raise FilterError(str(exc)) from exc
         filters = filters or SearchFilters()
         options = options or SearchOptions(max_results=self.settings.search_max_results)
+        configured_budget = float(self.settings.search_timeout_seconds)
+        budget_seconds = min(configured_budget, options.timeout_seconds) if options.timeout_seconds is not None else configured_budget
         chain, readiness = self.resolve_chain_with_readiness(options.engines)
 
         specialist_names = (
@@ -108,6 +163,7 @@ class SearchEngine:
             "adaptive_queries": self.settings.search_adaptive_queries,
             "paid_fallback_on_low_coverage": self.settings.search_paid_fallback_on_low_coverage,
             "min": self.settings.search_min_engines, "offset": options.offset,
+            "timeout_seconds": budget_seconds,
         }
         ttl = self.settings.cache_search_ttl_seconds
         if options.cache == "use":
@@ -116,11 +172,21 @@ class SearchEngine:
                 value, age = cached
                 response = SearchResponse.from_dict(value)
                 response.cache = {"status": "hit", "age_seconds": round(age, 1), "fresh": True}
+                response.budget = _budget_diagnostics(budget_seconds, time.monotonic(), [])
                 return response
 
-        with self.gate:
-            response = self._run(question, filters, options, chain, context,
-                                 readiness=readiness)
+        started = time.monotonic()
+        deadline = started + budget_seconds
+        try:
+            guard_until = getattr(self.gate, "guard_until", None)
+            with (guard_until(deadline) if callable(guard_until) else self.gate):
+                response = self._run(question, filters, options, chain, context,
+                                     readiness=readiness, deadline=deadline)
+        except Exception as exc:
+            if failure_kind(exc) != KIND_BUDGET_EXHAUSTED:
+                raise
+            response = self._budget_response(question, filters, chain, readiness)
+        response.budget = _budget_diagnostics(budget_seconds, started, response.outcomes)
 
         if options.cache != "bypass":
             cacheable = bool(response.results) and not response.degraded
@@ -130,6 +196,20 @@ class SearchEngine:
         else:
             response.cache = {"status": "bypass", "stored": False, "fresh": True}
         return response
+
+    @staticmethod
+    def _budget_response(question: str, filters: SearchFilters, chain: List[str],
+                         readiness: Optional[Dict[str, Any]]) -> SearchResponse:
+        outcomes = [EngineOutcome(name, "skipped", KIND_BUDGET_EXHAUSTED,
+                                  detail="search budget exhausted before this provider", attempts=0,
+                                  budget_scope=BUDGET_SEARCH) for name in chain]
+        return SearchResponse(
+            query=question, results=[], queries=[], outcomes=outcomes, fallbacks=[],
+            filters={"requested": filters.to_dict(), "report": {}}, cache={}, dedup_log=[],
+            no_results_reason=KIND_BUDGET_EXHAUSTED,
+            summary="search budget exhausted before providers could run",
+            engine_readiness=readiness or {}, provider_contributions=provider_contributions(outcomes, [], readiness),
+        )
 
     def resolve_chain(self, requested: Sequence[str] = ()) -> List[str]:
         """The effective engine chain (kept for callers that want only it)."""
@@ -173,6 +253,11 @@ class SearchEngine:
                                "reason": reason,
                                "paginated": bool(getattr(backend, "paginated", False))}
             if available:
+                try:
+                    readiness[name]["health"] = self.breaker.state(name)
+                except Exception:  # pragma: no cover - custom breaker
+                    pass
+            if available:
                 ready.append(name)
             elif explicit:
                 # An explicitly requested engine that cannot serve is still
@@ -192,7 +277,7 @@ class SearchEngine:
             quota = self._quota or QuotaTracker()
             self._mesh = (registry, quota,
                           Router(registry, quota,
-                                 enabled=self.settings.search_mesh_enabled))
+                                 enabled=self.settings.search_mesh_enabled, breaker=self.breaker))
         return self._mesh
 
     def _lane_configured(self, name: str) -> bool:
@@ -247,8 +332,8 @@ class SearchEngine:
                     for name in ("brave", "tavily", "google-pse"))
         mesh_active = keyed or shape.site or any(
             name in chain for name in ("brave", "tavily", "google-pse",
-                                       "marginalia", "mwmbl", "stract",
-                                       "common-crawl"))
+                                       "brave-web", "google-web", "marginalia",
+                                       "mwmbl", "stract", "common-crawl"))
         if not mesh_active:
             return chain, shape, False
         return router.order(chain, shape), shape, True
@@ -264,11 +349,11 @@ class SearchEngine:
         seen: Dict[str, int] = {}
         for outcome in outcomes:
             spec = registry.spec(outcome.engine)
-            if spec is None:
+            if spec is None or outcome.attempts <= 0:
                 continue
-            seen[outcome.engine] = seen.get(outcome.engine, 0) + 1
-            ok = outcome.status == "results"
-            quota.record_outcome(outcome.engine, shape, ok)
+            seen[outcome.engine] = seen.get(outcome.engine, 0) + outcome.attempts
+            if outcome.status in ("results", "failed"):
+                quota.record_outcome(outcome.engine, shape, outcome.status == "results")
         for name, attempts in seen.items():
             quota.spend(name, registry.spec(name), n=attempts)
         return quota.snapshot(registry.specs())
@@ -276,7 +361,7 @@ class SearchEngine:
     # ----------------------------------------------------------- pipeline
     def _run(self, question: str, filters: SearchFilters, options: SearchOptions,
              chain: List[str], context: Any,
-             readiness: Optional[Dict[str, Any]] = None) -> SearchResponse:
+             readiness: Optional[Dict[str, Any]] = None, deadline: Optional[float] = None) -> SearchResponse:
         # A `site:` operator in the query is an explicit scope. It becomes a
         # structured filter (so engines that can scope natively do) *and* it
         # is enforced on the results (so engines that cannot, like Wikipedia,
@@ -358,6 +443,8 @@ class SearchEngine:
         defer_paid = paid_configured and not options.engines
         search_chain = [name for name in chain if not (defer_paid and name == "paid-backup")]
 
+        if deadline is None:
+            deadline = time.monotonic() + float(self.settings.search_timeout_seconds)
         all_hits: List[SearchHit] = []
         outcomes: List[Any] = []
         fallbacks: List[Dict[str, str]] = []
@@ -369,7 +456,8 @@ class SearchEngine:
                 q["text"], filters, options.max_results, search_chain, self.backends, context,
                 min_engines=self.settings.search_min_engines, policy=self.policy,
                 breaker=self.breaker, site_gate=self.site_gate,
-                offset=options.offset,
+                offset=options.offset, pacer=self.pacer,
+                provider_retries=self.settings.search_provider_retries, deadline=deadline,
             )
 
         def _append(q: Dict[str, str], chain_result: Any) -> None:
@@ -429,7 +517,7 @@ class SearchEngine:
         preview_filtered = _filtered_preview(all_hits)
         free_coverage = assess_coverage(question, preview_filtered)
         paid_outcomes = [o for o in outcomes if o.engine == "paid-backup"]
-        paid_attempted = any(o.status in ("results", "empty", "failed") for o in paid_outcomes)
+        paid_attempted = any(o.attempts > 0 for o in paid_outcomes)
         paid_fallback: Dict[str, Any] = {
             "configured": paid_configured,
             "attempted": paid_attempted,
@@ -454,12 +542,11 @@ class SearchEngine:
             paid_result = run_chain(
                 question, filters, options.max_results, ["paid-backup"], self.backends,
                 context, min_engines=1, policy=self.policy, breaker=self.breaker,
-                site_gate=self.site_gate, offset=options.offset,
+                site_gate=self.site_gate, offset=options.offset, pacer=self.pacer,
+                provider_retries=self.settings.search_provider_retries, deadline=deadline,
             )
             _append(paid_form, paid_result)
-            paid_fallback["attempted"] = any(
-                o.status in ("results", "empty", "failed") for o in paid_result.outcomes
-            )
+            paid_fallback["attempted"] = any(o.attempts > 0 for o in paid_result.outcomes)
             paid_fallback["trigger"] = trigger
         elif (defer_paid and not paid_attempted and paid_configured
               and free_coverage.get("status") == "low"):
@@ -517,18 +604,22 @@ class SearchEngine:
         flags = sorted({f for r in results for f in r.security_flags})
         engine_answered = any(o.status in ("results", "empty") for o in outcomes)
         any_failed = any(o.status in ("failed", "skipped") for o in outcomes)
+        global_budget_exhausted = any(o.kind == KIND_BUDGET_EXHAUSTED
+                                      and getattr(o, "budget_scope", "") in ("", BUDGET_SEARCH) for o in outcomes)
         coverage = assess_coverage(question, results)
         if results:
             # Results are not the same as an answer. When nothing in the
             # result set addresses the question, the response must not
             # claim a clean "none".
             reason = "none" if coverage.get("status") != "low" else "low_coverage"
-        elif not engine_answered and any_failed:
-            reason = "engines_failed"
         elif all_hits:
             # Hits existed but none survived the public-URL guard or the
             # filters: say so instead of claiming the web has no results.
             reason = "filtered_out"
+        elif global_budget_exhausted:
+            reason = KIND_BUDGET_EXHAUSTED
+        elif not engine_answered and any_failed:
+            reason = "engines_failed"
         else:
             reason = "no_results"
         shortfall = ""
@@ -639,6 +730,7 @@ class SearchEngine:
             events=events_diag,
             trends=trend_signals,
             providers=provider_diagnostics,
+            provider_contributions=provider_contributions(outcomes, results, readiness),
         )
 
     # --------------------------------------------------------- filtering
@@ -972,6 +1064,8 @@ def _summarize(question: str, results: List[RankedResult], outcomes: List[Any],
         non_public = filter_report.get("non_public_dropped", 0)
         return (f"no results left after filtering ({dropped} dropped by filters, "
                 f"{non_public} non-public URLs removed)")
+    if reason == KIND_BUDGET_EXHAUSTED:
+        return "search budget exhausted before any results were returned"
     if reason == "engines_failed":
         detail = ", ".join(f"{o.engine}: {o.kind}" for o in outcomes
                            if o.status in ("failed", "skipped"))

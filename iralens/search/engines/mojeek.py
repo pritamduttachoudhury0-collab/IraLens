@@ -1,13 +1,12 @@
 # -*- coding: utf-8 -*-
-"""Mojeek backend (keyless, tertiary default fallback).
+"""Mojeek backend (keyless, explicit opt-in after repeated public 403s).
 
 Mojeek is an independent crawler-based engine with a keyless HTML search
-surface (https://www.mojeek.com/search). It follows DuckDuckGo and Bing in the
-default chain, so it is normally called only when a primary engine fails or
-more independent sources are needed. The parser is fixture-tested offline;
-live behavior remains network-dependent. A short timeout plus the shared
-circuit breaker keeps a blocked endpoint from dominating latency. Review
-Mojeek's terms before production use.
+surface (https://www.mojeek.com/search). It remains registered for operators
+whose network can use it, but is not in the default chain. The parser is
+fixture-tested offline; live behavior remains network-dependent. A short
+timeout plus the shared circuit breaker keeps a blocked endpoint from
+dominating latency. Review Mojeek's terms before production use.
 """
 from __future__ import annotations
 
@@ -17,6 +16,7 @@ from html.parser import HTMLParser
 from typing import Any, Dict, List, Optional
 
 from ...errors import ExtractionError, SourceUnavailableError
+from ...provider_policy import provider_timeout
 from ...reliability import classify_block
 from ...search.schema import SearchFilters, SearchHit
 from .base import EMULATED, POST, UNSUPPORTED, SearchBackend, fetch_serp_html
@@ -105,14 +105,7 @@ class MojeekBackend(SearchBackend):
 
     def search(self, query: str, filters: SearchFilters, limit: int, context: Any,
                *, offset: int = 0) -> List[SearchHit]:
-        config = getattr(context, "config", None)
-        try:
-            configured_timeout = max(1, int(config.get("search_timeout_seconds", 45))) if config else 45
-        except (TypeError, ValueError):
-            configured_timeout = 45
-        # Mojeek is a fallback, so a blocked or slow endpoint must not consume
-        # the general search deadline on each of the first breaker probes.
-        timeout = min(configured_timeout, 8)
+        timeout = provider_timeout(self.name, context)
         url = ENDPOINT.format(q=urllib.parse.quote_plus(query))
         if offset:
             url += f"&s={int(offset)}"

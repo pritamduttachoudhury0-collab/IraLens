@@ -15,9 +15,11 @@ import sys
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
+from ...handoff import DEFAULT_HANDOFF_MODE, HANDOFF_MODES, normalize_handoff_mode
 from ...errors import (
     EngineUnavailableError,
     ExtractionError,
+    HumanVerificationRequiredError,
     IraLensError,
     OperationTimeoutError,
     PageUnavailableError,
@@ -41,6 +43,8 @@ PROXY_ENV_VAR = "IRALENS_ENGINE_PROXY"
 #: as the proxy: through the environment, never through argv.
 CAPTCHA_PROVIDER_ENV_VAR = "IRALENS_ENGINE_CAPTCHA_PROVIDER"
 CAPTCHA_KEY_ENV_VAR = "IRALENS_ENGINE_CAPTCHA_KEY"
+HANDOFF_ENV_VAR = "IRALENS_ENGINE_HANDOFF"
+HANDOFF_TIMEOUT_ENV_VAR = "IRALENS_ENGINE_HANDOFF_TIMEOUT"
 
 ENGINE_SERVER_NAME = "iralens-browser-engine"
 #: Derived from the vendored upstream tag so the reported engine version can
@@ -108,6 +112,8 @@ ENGINE_CAPABILITIES: Dict[str, Any] = {
             "reported, never bypassed"
         ),
     },
+    "human_handoff": {"supported": True, "screenshot": "dom", "mode": DEFAULT_HANDOFF_MODE,
+                      "reason": "operator handoff for captcha and bot_challenge; no automatic solving"},
 }
 
 
@@ -133,6 +139,7 @@ def capabilities_payload(
     stealth_applied: bool = False,
     tls_impersonation: bool = False,
     captcha_provider: str = "",
+    handoff: str = DEFAULT_HANDOFF_MODE,
 ) -> Dict[str, Any]:
     """Capabilities for the `initialize` response.
 
@@ -146,6 +153,7 @@ def capabilities_payload(
     payload["tls_impersonation"]["supported"] = bool(tls_impersonation)
     payload["captcha_solver"]["supported"] = bool(captcha_provider)
     payload["captcha_solver"]["provider"] = captcha_provider
+    payload["human_handoff"]["mode"] = normalize_handoff_mode(handoff)
     return payload
 
 
@@ -159,9 +167,26 @@ MCP_TOOLS_SCHEMA: List[Dict[str, Any]] = [
                 "url": {"type": "string"},
                 "wait_until": {"type": "string", "enum": ["load", "domcontentloaded", "none"]},
                 "timeout": {"type": "number"},
+                "handoff": {"type": "string", "enum": list(HANDOFF_MODES)},
+                "handoff_timeout": {"type": "number", "minimum": 0},
             },
             "required": ["url"],
         },
+    },
+    {
+        "name": "browser_challenge_pause",
+        "description": "Present a static-detected challenge when the browser saw different HTML.",
+        "inputSchema": {"type": "object", "properties": {"challenge": {"type": "object"}, "html": {"type": "string"}, "handoff_timeout": {"type": "number", "minimum": 0}}, "required": ["challenge"]},
+    },
+    {
+        "name": "browser_challenge_resume",
+        "description": "Resume an operator-resolved challenge in its original tab/session.",
+        "inputSchema": {"type": "object", "properties": {"handoff_id": {"type": "string"}}, "required": ["handoff_id"]},
+    },
+    {
+        "name": "browser_screenshot",
+        "description": "Capture a bounded DOM PNG (visible text, controls and images; not pixel-perfect).",
+        "inputSchema": {"type": "object", "properties": {"width": {"type": "integer"}, "height": {"type": "integer"}}},
     },
     {
         "name": "browser_snapshot",
@@ -474,7 +499,13 @@ MCP_TOOLS_SCHEMA: List[Dict[str, Any]] = [
 
 
 def _format_error_for_mcp(exc: BaseException) -> str:
+    if isinstance(exc, HumanVerificationRequiredError):
+        return json.dumps(exc.to_dict(), ensure_ascii=False)
     if isinstance(exc, IraLensError):
+        if isinstance(exc, VerificationRequiredError):
+            verdict = exc.verdict.to_dict() if hasattr(exc.verdict, "to_dict") else exc.verdict
+            if isinstance(verdict, dict) and verdict.get("solver") == "human-operator":
+                return json.dumps(exc.to_dict(), ensure_ascii=False)
         msg = f"{exc.message} ({exc.detail})" if exc.detail else exc.message
         if isinstance(exc, SecurityBlockedError):
             return f"SSRFBlocked: {msg}"
@@ -562,14 +593,14 @@ def run_mcp_stdio_loop(engine: ObscuraNativeEngine,
                 tool_args = params.get("arguments") or {}
                 try:
                     out = engine.dispatch_tool(tool_name, tool_args)
-                    text = _serialize_tool_output(out)
+                    if isinstance(out, dict) and out.get("type") == "image":
+                        blocks = [out]
+                    else:
+                        blocks = [{"type": "text", "text": _serialize_tool_output(out)}]
                     resp = {
                         "jsonrpc": "2.0",
                         "id": req_id,
-                        "result": {
-                            "content": [{"type": "text", "text": text}],
-                            "isError": False,
-                        },
+                        "result": {"content": blocks, "isError": False},
                     }
                 except Exception as exc:
                     err_text = _format_error_for_mcp(exc)
@@ -612,6 +643,8 @@ def build_parser() -> argparse.ArgumentParser:
     p_mcp.add_argument("--user-agent", default=None, help="Custom User-Agent header.")
     p_mcp.add_argument("--storage-dir", default=None, help="Directory for cookie/storage persistence.")
     p_mcp.add_argument("--stealth", action="store_true", help="Enable stealth navigator profile.")
+    p_mcp.add_argument("--handoff", choices=HANDOFF_MODES, default=None, help="default human challenge handoff mode (ask/on by default)")
+    p_mcp.add_argument("--handoff-timeout", type=float, default=None, help="human handoff timeout in seconds")
     p_mcp.add_argument(
         "--allow-private",
         action="store_true",
@@ -670,6 +703,15 @@ def main(argv: Optional[List[str]] = None) -> int:
         storage_dir = Path(str(raw_storage)).expanduser() if raw_storage else None
         captcha_provider = os.environ.get(CAPTCHA_PROVIDER_ENV_VAR, "").strip()
         captcha_key = os.environ.get(CAPTCHA_KEY_ENV_VAR, "").strip()
+        handoff = getattr(args, "handoff", None) or os.environ.get(HANDOFF_ENV_VAR, DEFAULT_HANDOFF_MODE)
+        handoff = normalize_handoff_mode(handoff)
+        raw_timeout = getattr(args, "handoff_timeout", None)
+        if raw_timeout is None:
+            raw_timeout = os.environ.get(HANDOFF_TIMEOUT_ENV_VAR, "900")
+        try:
+            handoff_timeout = max(0.0, float(raw_timeout))
+        except (TypeError, ValueError):
+            handoff_timeout = 900.0
         engine = ObscuraNativeEngine(
             user_agent=getattr(args, "user_agent", None),
             proxy_url=getattr(args, "proxy", None),
@@ -679,6 +721,8 @@ def main(argv: Optional[List[str]] = None) -> int:
             stealth=stealth_requested,
             captcha_provider=captcha_provider or None,
             captcha_api_key=captcha_key or None,
+            handoff=handoff,
+            handoff_timeout=handoff_timeout,
         )
         applied = stealth_requested and engine.context.profile is not None
         if stealth_requested:
@@ -692,6 +736,7 @@ def main(argv: Optional[List[str]] = None) -> int:
             captcha_provider=(
                 engine.context.solver.name if engine.context.solver.available else ""
             ),
+            handoff=engine.context.handoff,
         )
         return run_mcp_stdio_loop(engine, capabilities=capabilities)
 

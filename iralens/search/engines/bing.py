@@ -1,47 +1,57 @@
 # -*- coding: utf-8 -*-
-"""Bing backend driven through the browser engine.
+"""Bing keyless HTML search.
 
-Status: EXPERIMENTAL. The HTML parser is tested offline against a fixture that
-mirrors Bing's `li.b_algo` result structure. It has NOT been verified against
-live Bing from every network. Markup drift surfaces as `layout_changed`. The
-fallback layer treats it like any other engine and reports a layout change if
-the structure stops matching. See KNOWN_LIMITATIONS.md.
-
-Filter handling: language -> native (`setlang`); include_domains -> emulated
-(`site:`, first domain); file_type -> emulated (`filetype:`).
+The parser accepts Bing's classic `li.b_algo` and newer div/result wrappers.
+An explicit no-results message is distinct from a changed layout or a wall.
 """
-
 from __future__ import annotations
 
 import base64
+import binascii
 import urllib.parse
 from dataclasses import dataclass, field
 from html.parser import HTMLParser
 from typing import Any, Dict, List, Optional
 
 from ...errors import ExtractionError, SourceUnavailableError
+from ...provider_policy import provider_timeout
 from ...reliability import classify_block
 from ...search.schema import SearchFilters, SearchHit
 from .base import EMULATED, NATIVE, POST, UNSUPPORTED, SearchBackend, fetch_serp_html
+from .html_tree import Node as _Node, VOID as _VOID
 
 ENDPOINT = "https://www.bing.com/search?q={q}"
-_NO_RESULTS_MARKERS = ("there are no results", "did not match any documents")
+_NO_RESULTS_MARKERS = ("there are no results", "did not match any documents", "no results found",
+                       "we couldn't find any results", "no results for")
 
 
 def decode_bing_url(href: str) -> str:
-    """Bing click-tracking links carry the target in `u=a1<base64url>`."""
-    parts = urllib.parse.urlsplit(href)
-    if parts.netloc.endswith("bing.com") and parts.path.startswith("/ck/"):
-        token = urllib.parse.parse_qs(parts.query).get("u", [""])[0]
-        if token.startswith("a1"):
-            payload = token[2:]
-            payload += "=" * (-len(payload) % 4)
-            try:
-                target = base64.urlsafe_b64decode(payload.encode("ascii")).decode("utf-8")
-                if target.startswith(("http://", "https://")):
-                    return target
-            except (ValueError, UnicodeDecodeError):
-                pass
+    """Decode Bing's `u=a1<base64url>`; never turn a malformed link into a hit."""
+    if href.startswith("//"):
+        href = "https:" + href
+    try:
+        parts = urllib.parse.urlsplit(href)
+    except ValueError:
+        return href
+    if not parts.netloc and parts.path.startswith(("/ck/", "/aclick")):
+        parts = urllib.parse.urlsplit("https://www.bing.com" + href)
+    host = (parts.hostname or "").lower().rstrip(".")
+    if host == "bing.com" or host.endswith(".bing.com"):
+        if parts.path.startswith(("/ck/", "/aclick")):
+            params = urllib.parse.parse_qs(parts.query)
+            for key in ("u", "url"):
+                for token in params.get(key, []):
+                    if token.startswith(("http://", "https://")):
+                        return token
+                    if token.startswith("a1"):
+                        payload = token[2:]
+                        payload += "=" * (-len(payload) % 4)
+                        try:
+                            target = base64.urlsafe_b64decode(payload.encode("ascii")).decode("utf-8")
+                            if target.startswith(("http://", "https://")):
+                                return target
+                        except (ValueError, UnicodeError, binascii.Error):
+                            continue
     return href
 
 
@@ -50,6 +60,7 @@ class ParsedPage:
     hits: List[Dict[str, str]] = field(default_factory=list)
     block: Optional[str] = None
     looks_like_serp: bool = False
+    empty: bool = False
 
 
 class _BingParser(HTMLParser):
@@ -57,70 +68,105 @@ class _BingParser(HTMLParser):
         super().__init__(convert_charrefs=True)
         self.hits: List[Dict[str, str]] = []
         self.saw_serp = False
-        self._li_depth = 0          # depth inside the current b_algo block
-        self._in_block = False
-        self._in_h2 = False
-        self._title_buf: List[str] = []
-        self._in_p = False
-        self._p_buf: List[str] = []
-        self._current: Optional[Dict[str, str]] = None
+        self._root: Optional[_Node] = None
+        self._stack: List[_Node] = []
+
+    def _finish(self) -> None:
+        if self._root is None:
+            return
+        root = self._root
+        self._root = None
+        self._stack = []
+        title = url = ""
+        for node in root.walk():
+            if node.tag not in ("h2", "h3") and not (node.classes() & {"b_title", "b_algoheader", "tilk"}):
+                continue
+            anchors = [node] if node.tag == "a" else [n for n in node.walk() if n.tag == "a"]
+            for anchor in anchors:
+                href = decode_bing_url(anchor.attrs.get("href") or "")
+                if _external(href) and anchor.text():
+                    title, url = anchor.text(), href
+                    break
+            if url:
+                break
+        if not url:
+            return
+        snippets = []
+        for node in root.walk():
+            if node.tag == "p" and node.text():
+                snippets.append(node.text())
+        if not snippets:
+            for node in root.walk():
+                if (node.classes() & {"b_caption", "b_snippet", "b_algoslug"}
+                        or any(c.startswith("b_lineclamp") for c in node.classes())) and node.text():
+                    snippets.append(node.text())
+        snippet = snippets[0] if snippets else ""
+        self.hits.append({"title": title, "url": url, "snippet": snippet})
 
     def handle_starttag(self, tag, attrs):
-        attr = dict(attrs)
-        cls = attr.get("class") or ""
-        if "b_algo" in cls.split():
+        attr = {k: v or "" for k, v in attrs}
+        classes = set((attr.get("class") or "").lower().split())
+        if attr.get("id") == "b_results" or classes & {"b_results", "b_algo", "b_algoheader", "b_caption"}:
             self.saw_serp = True
-            self._in_block = True
-            self._li_depth = 1
-            self._current = {"title": "", "url": "", "snippet": ""}
+        if "b_algo" in classes and tag in ("li", "div", "article", "section"):
+            if self._root is not None:
+                self._finish()
+            self._root = _Node(tag, attr)
+            self._stack = [self._root]
             return
-        if not self._in_block:
+        if self._root is None:
             return
-        if tag == "li":
-            self._li_depth += 1
-        if tag == "h2":
-            self._in_h2 = True
-        elif tag == "a" and self._in_h2 and self._current is not None and not self._current["url"]:
-            self._current["url"] = decode_bing_url(attr.get("href") or "")
-            self._title_buf = []
-        elif tag == "p" and self._current is not None and self._current["url"] and not self._current["snippet"]:
-            self._in_p = True
-            self._p_buf = []
+        node = _Node(tag, attr)
+        self._stack[-1].children.append(node)
+        if tag not in _VOID:
+            self._stack.append(node)
+
+    def handle_startendtag(self, tag, attrs):
+        self.handle_starttag(tag, attrs)
+        if tag not in _VOID:
+            self.handle_endtag(tag)
 
     def handle_endtag(self, tag):
-        if not self._in_block:
+        if self._root is None:
             return
-        if tag == "h2":
-            self._in_h2 = False
-            if self._current is not None and self._current["url"] and not self._current["title"]:
-                self._current["title"] = " ".join("".join(self._title_buf).split())
-        elif tag == "p" and self._in_p and self._current is not None:
-            self._in_p = False
-            self._current["snippet"] = " ".join("".join(self._p_buf).split())
-        elif tag == "li":
-            self._li_depth -= 1
-            if self._li_depth == 0:
-                if self._current and self._current["url"]:
-                    self.hits.append(self._current)
-                self._in_block = False
-                self._current = None
+        for index in range(len(self._stack) - 1, -1, -1):
+            if self._stack[index].tag == tag:
+                del self._stack[index:]
+                if not self._stack:
+                    self._finish()
+                break
 
     def handle_data(self, data):
-        if self._in_h2 and self._in_block:
-            self._title_buf.append(data)
-        if self._in_p:
-            self._p_buf.append(data)
+        if self._root is not None and self._stack:
+            self._stack[-1].children.append(data)
+
+
+def _external(url: str) -> bool:
+    try:
+        parts = urllib.parse.urlsplit(url)
+    except ValueError:
+        return False
+    if parts.scheme not in ("http", "https") or not parts.netloc:
+        return False
+    host = (parts.hostname or "").lower().rstrip(".")
+    return not ((host == "bing.com" or host.endswith(".bing.com"))
+                and parts.path.startswith(("/ck/", "/aclick")))
 
 
 def parse_results_page(html: str) -> ParsedPage:
     parser = _BingParser()
     parser.feed(html or "")
     parser.close()
-    hits = [h for h in parser.hits if h["url"].startswith(("http://", "https://")) and h["title"]]
-    page = ParsedPage(hits=hits, looks_like_serp=parser.saw_serp)
-    if not hits:
-        page.block = classify_block(html or "")
-    return page
+    parser._finish()
+    unique: Dict[str, Dict[str, str]] = {}
+    for hit in parser.hits:
+        if hit["url"] not in unique:
+            unique[hit["url"]] = hit
+    hits = list(unique.values())
+    low = (html or "").lower()
+    empty = not hits and any(marker in low for marker in _NO_RESULTS_MARKERS)
+    return ParsedPage(hits=hits, looks_like_serp=parser.saw_serp, empty=empty,
+                      block=classify_block(html or "") if not hits and not empty else None)
 
 
 class BingBackend(SearchBackend):
@@ -139,13 +185,9 @@ class BingBackend(SearchBackend):
 
     def search(self, query: str, filters: SearchFilters, limit: int, context: Any,
                *, offset: int = 0) -> List[SearchHit]:
-        cfg = getattr(context, "config", None)
-        timeout = int(cfg.get("search_timeout_seconds", 45)) if cfg else 45
-        # `query` is the built query text (transport: direct HTTP first,
-        # rendered engine only as fallback — see fetch_serp_html).
+        timeout = provider_timeout(self.name, context)
         url = ENDPOINT.format(q=urllib.parse.quote_plus(query))
         if offset:
-            # Bing's pagination parameter: the result index of the first hit.
             url += f"&first={int(offset) + 1}"
         lang = filters.language
         if not lang:
@@ -157,17 +199,14 @@ class BingBackend(SearchBackend):
         html = fetch_serp_html(context, url, timeout)
         page = parse_results_page(html)
         if page.hits:
-            return [
-                SearchHit(title=h["title"], url=h["url"], snippet=h["snippet"][:400],
-                          engine=self.name, position=i + 1, query=query)
-                for i, h in enumerate(page.hits[: limit * 2])
-            ]
+            return [SearchHit(title=h["title"], url=h["url"], snippet=h["snippet"][:400],
+                              engine=self.name, position=i + 1, query=query)
+                    for i, h in enumerate(page.hits[: limit * 2])]
         if page.block:
             raise SourceUnavailableError(f"{self.name} blocked the request ({page.block})",
-                                         hint="wait before retrying, or use another engine",
-                                         detail=page.block)
-        if any(m in (html or "").lower() for m in _NO_RESULTS_MARKERS):
+                                         hint="wait before retrying, or use another engine", detail=page.block)
+        if page.empty:
             return []
         if page.looks_like_serp:
             raise ExtractionError(f"{self.name} results layout not recognized", detail="layout_changed")
-        raise SourceUnavailableError(f"{self.name} returned no parseable page")
+        raise SourceUnavailableError(f"{self.name} returned no parseable page", detail="no_parseable_page")

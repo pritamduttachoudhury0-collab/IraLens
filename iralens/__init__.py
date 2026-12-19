@@ -20,6 +20,7 @@ from .errors import (
     AuthRequiredError,
     EngineUnavailableError,
     ExtractionError,
+    HumanVerificationRequiredError,
     IraLensError,
     NavigationError,
     OperationTimeoutError,
@@ -28,6 +29,7 @@ from .errors import (
     SecurityBlockedError,
     SessionStateError,
     SourceUnavailableError,
+    VerificationRequiredError,
 )
 from .model import Artifact, SearchResult
 
@@ -39,6 +41,8 @@ __all__ = [
     "SearchResult",
     "IraLensError",
     "PageUnavailableError",
+    "VerificationRequiredError",
+    "HumanVerificationRequiredError",
     "NavigationError",
     "SourceUnavailableError",
     "AuthRequiredError",

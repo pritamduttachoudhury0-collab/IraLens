@@ -1,68 +1,71 @@
 # -*- coding: utf-8 -*-
 """Mwmbl — keyless, community-curated open search index.
 
-Independent index diversity (not Bing-derived). Domain scoping is
-post-filtered; the API surface is deliberately minimal.
+Uses the documented v1 endpoint with a compatibility alias for deployments
+that still expose the old `/search/` route. The v1 list and v2 object formats
+are both parsed; malformed non-empty responses are never silent empties.
 """
 from __future__ import annotations
 
 import json
+import time
 import urllib.parse
 from typing import Any, List
 
-from ....errors import SourceUnavailableError
+from ....errors import ExtractionError, IraLensError, OperationTimeoutError, SourceUnavailableError
 from ....fetch import fetch_url_text
+from ....provider_policy import provider_timeout
 from ...engines.base import POST, UNSUPPORTED, SearchBackend
 from ...schema import SearchFilters, SearchHit
 
-ENDPOINT = "https://api.mwmbl.org/search/"
+ENDPOINT = "https://api.mwmbl.org/api/v1/search/"
+LEGACY_ENDPOINT = "https://api.mwmbl.org/search/"
 
 
 def _flatten(value: Any) -> str:
-    """Mwmbl renders text as highlight segments: [{value, is_bold}, ...].
-
-    Confirmed against a live capture (2026-12-15, benchmarks/fixtures/
-    captured/mwmbl/): `title` and `extract` are segment lists, and the
-    response is a top-level JSON array. Plain strings are also accepted so
-    the parser survives either serialization.
-    """
     if isinstance(value, str):
         return value
     if isinstance(value, list):
         return "".join(str(seg.get("value", "")) for seg in value
-                       if isinstance(seg, dict))
+                       if isinstance(seg, dict) and isinstance(seg.get("value"), str))
     return ""
 
 
 def parse_mwmbl_results(payload: Any, query: str, limit: int,
-                        engine: str = "mwmbl") -> List[SearchHit]:
+                        engine: str = "mwmbl", *, strict: bool = False) -> List[SearchHit]:
     items: Any
     if isinstance(payload, list):
         items = payload
     elif isinstance(payload, dict):
-        items = payload.get("results") or payload.get("hits")
+        items = payload.get("results") if "results" in payload else payload.get("hits")
     else:
-        return []
+        items = None
     if not isinstance(items, list):
+        if strict:
+            raise ExtractionError("mwmbl response layout changed", detail="layout_changed:missing_results")
         return []
     hits: List[SearchHit] = []
     for item in items:
         if not isinstance(item, dict):
             continue
         url = str(item.get("url") or item.get("link") or "").strip()
-        title = _flatten(item.get("title")).strip()
-        if not url:
+        try:
+            parts = urllib.parse.urlsplit(url)
+        except ValueError:
             continue
+        if parts.scheme not in ("http", "https") or not parts.netloc:
+            continue
+        title = _flatten(item.get("title")).strip()
+        snippet = _flatten(item.get("extract") or item.get("description") or item.get("content"))
+        raw = {k: item[k] for k in ("source", "engine", "score") if k in item}
         hits.append(SearchHit(
-            title=(title or url)[:200],
-            url=url,
-            snippet=_flatten(item.get("extract") or item.get("description"))[:400],
-            engine=engine,
-            position=len(hits) + 1,
-            query=query,
+            title=(title or url)[:200], url=url, snippet=snippet.strip()[:400],
+            engine=engine, position=len(hits) + 1, query=query, raw=raw,
         ))
         if len(hits) >= limit:
             break
+    if strict and items and not hits:
+        raise ExtractionError("mwmbl result item layout changed", detail="layout_changed:invalid_items")
     return hits
 
 
@@ -77,19 +80,40 @@ class MwmblBackend(SearchBackend):
 
     def search(self, query: str, filters: SearchFilters, limit: int, context: Any,
                *, offset: int = 0) -> List[SearchHit]:
-        endpoint = ENDPOINT + "?" + urllib.parse.urlencode(
-            {"s": query, "n": min(max(1, limit), 20)})
-        try:
-            text = fetch_url_text(endpoint, timeout=45, max_bytes=4 * 1024 * 1024,
-                                  headers={"Accept": "application/json",
-                                           "User-Agent": "IraLens/0.1"},
-                                  same_origin_redirects=True)
-            payload = json.loads(text)
-        except Exception as exc:
-            status = getattr(exc, "detail", "") or type(exc).__name__
-            raise SourceUnavailableError("mwmbl request failed",
-                                         detail=str(status)[:120]) from exc
-        if not isinstance(payload, (dict, list)):
-            raise SourceUnavailableError("mwmbl returned an invalid response",
-                                         detail="invalid_json_shape")
-        return parse_mwmbl_results(payload, query, limit)
+        if offset:
+            raise SourceUnavailableError("mwmbl does not support pagination", detail="pagination_unsupported")
+        timeout = provider_timeout(self.name, context)
+        deadline = time.monotonic() + timeout
+        for index, base in enumerate((ENDPOINT, LEGACY_ENDPOINT)):
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise OperationTimeoutError("mwmbl search deadline exceeded", detail="timeout")
+            params = {"s": query}
+            if index == 1:
+                params["n"] = str(min(max(1, limit), 20))  # legacy alias historically supported this
+            try:
+                text = fetch_url_text(base + "?" + urllib.parse.urlencode(params), timeout=max(0.001, remaining),
+                                      deadline_seconds=max(0.001, remaining), max_bytes=4 * 1024 * 1024,
+                                      headers={"Accept": "application/json", "User-Agent": "IraLens/0.1"},
+                                      same_origin_redirects=True)
+            except IraLensError as exc:
+                if index == 0 and getattr(exc, "detail", "") in ("http_404", "http_405"):
+                    continue
+                raise
+            except Exception as exc:
+                raise SourceUnavailableError("mwmbl request failed", detail=type(exc).__name__) from exc
+            try:
+                payload = json.loads(text)
+            except (json.JSONDecodeError, TypeError) as exc:
+                if index == 0:
+                    continue
+                raise ExtractionError("mwmbl returned non-JSON", detail="layout_changed:invalid_json") from exc
+            if isinstance(payload, dict) and payload.get("error"):
+                raise SourceUnavailableError("mwmbl reported a provider error", detail="provider_error")
+            try:
+                return parse_mwmbl_results(payload, query, limit, strict=True)
+            except ExtractionError:
+                if index == 0:
+                    continue
+                raise
+        raise SourceUnavailableError("mwmbl request failed", detail="no_endpoint")

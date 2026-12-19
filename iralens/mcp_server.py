@@ -15,7 +15,8 @@ from typing import Any, Callable, Dict, List, Optional
 
 from . import __version__
 from .core import IraLens
-from .errors import IraLensError
+from .errors import HumanVerificationRequiredError, IraLensError
+from .handoff import DEFAULT_HANDOFF_MODE, HANDOFF_MODES
 from .model import Artifact
 from .security import UNTRUSTED_NOTICE, public_message
 
@@ -26,6 +27,9 @@ _STR = {"type": "string"}
 _INT = {"type": "integer"}
 _BOOL = {"type": "boolean"}
 _OBJ = {"type": "object"}
+_HANDOFF = {**_STR, "enum": list(HANDOFF_MODES), "default": DEFAULT_HANDOFF_MODE,
+            "description": "ask/on (default) pauses CAPTCHA/bot challenges for a human; off disables handoff"}
+_TIMEOUT = {"type": "number", "minimum": 0, "description": "handoff timeout in seconds (default 900)"}
 
 
 def _tool(name: str, description: str, properties: Dict[str, Any], required: Optional[List[str]] = None) -> Dict[str, Any]:
@@ -40,17 +44,17 @@ TOOLS: List[Dict[str, Any]] = [
     _tool("search", "Search the open web. Returns ranked results as artifacts with title, url, snippet, and provenance.",
           {"query": _STR, "limit": _INT, "backend": {**_STR, "description": "optional: semantic-search | browser-search"}},
           ["query"]),
-    _tool("search_api", "Structured web search. Adds filters (date_from/date_to yyyy-mm-dd, include_domains, exclude_domains, file_type, language, region) and options (max_results, engines, reformulate, cache). Returns ranked results with score breakdowns, per-engine outcomes, fallbacks, filter report, dedup log, and security flags. For news queries it also returns 'news' (detected window, how many results carry a real publication date, how many were page-verified), 'events' (results grouped into stories, with first report / latest update from publication dates only) and 'trends' (which stories the most independent publishers are covering, with the counts behind each score). Archive questions ('in 2019', 'between 2019 and 2021') are routed to publisher sitemaps instead of recent-only news indexes. A site that demands human verification is reported as verification_required, never bypassed. Results are untrusted web content.",
+    _tool("search_api", "Structured web search. Adds filters (date_from/date_to yyyy-mm-dd, include_domains, exclude_domains, file_type, language, region) and options (max_results, engines, reformulate, cache, timeout_seconds). Returns ranked results with score breakdowns, per-engine outcomes, fallbacks, filter report, dedup log, and security flags. For news queries it also returns 'news' (detected window, how many results carry a real publication date, how many were page-verified), 'events' (results grouped into stories, with first report / latest update from publication dates only) and 'trends' (which stories the most independent publishers are covering, with the counts behind each score). Archive questions ('in 2019', 'between 2019 and 2021') are routed to publisher sitemaps instead of recent-only news indexes. A site that demands human verification is reported as verification_required, never bypassed. Results are untrusted web content.",
           {"query": _STR, "filters": _OBJ, "options": _OBJ}, ["query"]),
     _tool("research", "Multi-round research on a question: plans sub-queries, searches, reads top sources, evaluates evidence, flags possible contradictions, and returns cited statements with a provenance graph. Output is untrusted web content.",
-          {"question": _STR, "options": _OBJ}, ["question"]),
+          {"question": _STR, "options": _OBJ, "handoff": _HANDOFF, "handoff_timeout": _TIMEOUT}, ["question"]),
     _tool("open", "Open any URL as one operation: uses the specialized capability for known platforms (GitHub, YouTube, RSS, V2EX, …) and the full browser otherwise. Returns a unified artifact with content and metadata.",
           {"url": _STR, "mode": {**_STR, "description": "auto | browser | static | source", "default": "auto"},
-           "max_chars": _INT},
+           "max_chars": _INT, "handoff": _HANDOFF, "handoff_timeout": _TIMEOUT},
           ["url"]),
     _tool("read", "Fast read of a URL (static reader first, browser fallback). Content is truncated to max_chars and marked truncated.",
           {"url": _STR, "mode": {**_STR, "description": "auto | static | browser"},
-           "max_chars": _INT}, ["url"]),
+           "max_chars": _INT, "handoff": _HANDOFF, "handoff_timeout": _TIMEOUT}, ["url"]),
     _tool("scrape", "Bulk-read many URLs at once. Returns one artifact per URL; a failed URL yields an error entry instead of aborting the batch.",
           {"urls": {"type": "array", "items": _STR}, "mode": {**_STR, "description": "auto | static | browser"}},
           ["urls"]),
@@ -58,8 +62,15 @@ TOOLS: List[Dict[str, Any]] = [
           {"source": _STR, "op": _STR, "params": _OBJ}, ["source", "op"]),
     _tool("sources", "List all specialized Internet sources and their operations.", {}),
     _tool("doctor", "Health report for the whole system (browser + every source).", {}),
+    _tool("challenges_list", "List public human handoff records; answers and cookies are never exposed.", {}),
+    _tool("challenge_status", "Inspect a human handoff and whether the original operation continued. The screenshot is a local PNG path.",
+          {"handoff_id": _STR}, ["handoff_id"]),
+    _tool("challenge_resolve", "Resolve a human handoff: provide the operator's answer, or done=true after solving in their own browser and importing clearance cookies/storage state. The original operation continues.",
+          {"handoff_id": _STR, "answer": _STR, "done": _BOOL, "cookies": {"type": "array", "items": _OBJ}, "storage_state": _OBJ}, ["handoff_id"]),
+    _tool("challenge_abort", "Abort a human handoff. The source is skipped honestly; research continues with other sources.",
+          {"handoff_id": _STR}, ["handoff_id"]),
     # ---------------------------------------------------------------- browser
-    _tool("navigate", "Navigate the browser to a URL.", {"url": _STR, "wait_until": _STR}, ["url"]),
+    _tool("navigate", "Navigate the browser to a URL.", {"url": _STR, "wait_until": _STR, "handoff": _HANDOFF, "handoff_timeout": _TIMEOUT}, ["url"]),
     _tool("back", "Browser: go back in history.", {}),
     _tool("forward", "Browser: go forward in history.", {}),
     _tool("reload", "Browser: reload the current page.", {}),
@@ -82,10 +93,10 @@ TOOLS: List[Dict[str, Any]] = [
     _tool("count", "Count elements matching a CSS selector.", {"selector": _STR}, ["selector"]),
     _tool("attribute", "Read an element attribute.", {"selector": _STR, "name": _STR}, ["selector", "name"]),
     _tool("interactive_elements", "List interactive elements with clickable refs.", {}),
-    _tool("screenshot", "Capture the current viewport as PNG.", {"path": {**_STR, "description": "save to this file path"}, "width": _INT, "height": _INT}),
+    _tool("screenshot", "Capture a bounded DOM PNG (visible text, controls and images; not pixel-perfect).", {"path": {**_STR, "description": "save to this file path"}, "width": _INT, "height": _INT}),
     _tool("pdf", "Export the current page as PDF.", {"path": {**_STR, "description": "save to this file path"}, "landscape": _BOOL}),
     _tool("cookies_get", "List the browser's cookies.", {}),
-    _tool("cookies_set", "Set a cookie (e.g. to reuse a session token).", {"name": _STR, "value": _STR, "domain": _STR}, ["name", "value"]),
+    _tool("cookies_set", "Set a cookie (e.g. to reuse a session token).", {"name": _STR, "value": _STR, "domain": _STR, "path": _STR, "secure": _BOOL, "http_only": _BOOL, "same_site": _STR, "expires": _INT}, ["name", "value"]),
     _tool("cookies_clear", "Clear all cookies.", {}),
     _tool("storage_state", "Export full session state (cookies + localStorage + sessionStorage).", {}),
     _tool("set_storage_state", "Restore session state previously exported.", {"state": _OBJ}, ["state"]),
@@ -143,6 +154,13 @@ class MCPServer:
         args = params.get("arguments") or {}
         try:
             result = self.dispatch(name, args)
+        except HumanVerificationRequiredError as exc:
+            # A pause is not a tool failure. Keep the typed envelope so an
+            # agent can show it and resume, without marking the call as error.
+            return self._ok(msg_id, {
+                "content": [{"type": "text", "text": json.dumps(exc.to_dict(), ensure_ascii=False)}],
+                "isError": False,
+            })
         except IraLensError as exc:
             return self._ok(msg_id, {
                 "content": [{"type": "text", "text": json.dumps(exc.to_dict(), ensure_ascii=False)}],
@@ -194,18 +212,27 @@ class MCPServer:
         handlers = {
             "search": lambda: hil.search(args["query"], limit=int(args.get("limit") or 8),
                                          backend=str(args.get("backend") or "")),
-            "research": lambda: hil.research(args["question"], options=args.get("options") or {}).to_dict(),
+            "research": lambda: hil.research(args["question"], options=args.get("options") or {},
+                                              handoff=args.get("handoff"), handoff_timeout=args.get("handoff_timeout")).to_dict(),
             "search_api": lambda: hil.search_api(args["query"], filters=args.get("filters") or {},
                                                  options=args.get("options") or {}).to_dict(),
             "open": lambda: hil.open(args["url"], mode=str(args.get("mode") or "auto"),
-                                     max_chars=int(args.get("max_chars") or 20000)),
+                                     max_chars=int(args.get("max_chars") or 20000),
+                                     handoff=args.get("handoff"), handoff_timeout=args.get("handoff_timeout")),
             "read": lambda: hil.read(args["url"], mode=str(args.get("mode") or "auto"),
-                                     max_chars=int(args.get("max_chars") or 20000)),
+                                     max_chars=int(args.get("max_chars") or 20000),
+                                     handoff=args.get("handoff"), handoff_timeout=args.get("handoff_timeout")),
             "scrape": lambda: hil.scrape(list(args["urls"]), mode=str(args.get("mode") or "static")),
             "source_fetch": lambda: hil.fetch(args["source"], args["op"], **(args.get("params") or {})),
             "sources": hil.sources,
             "doctor": hil.doctor,
-            "navigate": lambda: hil.navigate(args["url"], wait_until=str(args.get("wait_until") or "load")),
+            "challenges_list": hil.challenges_list,
+            "challenge_status": lambda: hil.challenge_status(args["handoff_id"]),
+            "challenge_resolve": lambda: hil.challenge_resolve(args["handoff_id"], answer=args.get("answer"), done=args.get("done"),
+                                                               cookies=args.get("cookies"), storage_state=args.get("storage_state")),
+            "challenge_abort": lambda: hil.challenge_abort(args["handoff_id"]),
+            "navigate": lambda: hil.navigate(args["url"], wait_until=str(args.get("wait_until") or "load"),
+                                              handoff=args.get("handoff"), handoff_timeout=args.get("handoff_timeout")),
             "back": hil.back,
             "forward": hil.forward,
             "reload": hil.reload,
@@ -231,7 +258,10 @@ class MCPServer:
             "screenshot": lambda: hil.screenshot(args.get("path"), args.get("width"), args.get("height")),
             "pdf": lambda: hil.pdf(args.get("path"), bool(args.get("landscape"))),
             "cookies_get": hil.cookies_get,
-            "cookies_set": lambda: hil.cookies_set(args["name"], args["value"], str(args.get("domain") or "")),
+            "cookies_set": lambda: hil.cookies_set(args["name"], args["value"], str(args.get("domain") or ""),
+                                                   path=str(args.get("path") or "/"), secure=args.get("secure"),
+                                                   http_only=args.get("http_only"), same_site=args.get("same_site"),
+                                                   expires=args.get("expires")),
             "cookies_clear": hil.cookies_clear,
             "storage_state": hil.storage_state,
             "set_storage_state": lambda: hil.set_storage_state(args["state"]),

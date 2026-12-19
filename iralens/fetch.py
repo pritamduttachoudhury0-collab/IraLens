@@ -20,8 +20,11 @@ it remains a pure function of the payload (fixture-testable offline).
 
 from __future__ import annotations
 
+import math
 import time
 import urllib.error
+from datetime import datetime, timezone
+from email.utils import parsedate_to_datetime
 from typing import Dict, Optional
 
 from .errors import (
@@ -32,6 +35,7 @@ from .errors import (
     RateLimitedError,
     classify_http_status,
 )
+from .provider_policy import budget_exhausted, budget_scope, remaining_search_seconds
 from .security import safe_urlopen
 
 #: Browser-like UA: some SERPs answer the default urllib UA with a bot wall.
@@ -53,7 +57,7 @@ def read_body_with_deadline(resp, max_bytes: int, deadline: float) -> bytes:
     chunks = []
     total = 0
     while True:
-        if time.monotonic() > deadline:
+        if time.monotonic() >= deadline:
             raise OperationTimeoutError(
                 "fetch exceeded its total time budget",
                 hint="the server may be trickle-feeding data; retry later",
@@ -87,9 +91,17 @@ def _classify_http_error(exc: urllib.error.HTTPError) -> IraLensError:
             raw = None
         if raw:
             try:
-                retry_after = float(str(raw).strip())
+                value = float(str(raw).strip())
+                if math.isfinite(value) and value >= 0:
+                    retry_after = value
             except (TypeError, ValueError):
-                retry_after = None
+                try:
+                    date = parsedate_to_datetime(str(raw).strip())
+                    if date.tzinfo is None:
+                        date = date.replace(tzinfo=timezone.utc)
+                    retry_after = max(0.0, (date - datetime.now(timezone.utc)).total_seconds())
+                except (TypeError, ValueError, OverflowError):
+                    retry_after = None
         # A number of official APIs report exhausted quotas as HTTP 403,
         # distinguished from an access denial by this structural header.
         # Treat it as a rate limit so the engine circuit can back off rather
@@ -150,9 +162,15 @@ def fetch_url_text(
     request_headers = {"User-Agent": user_agent, "Accept": "*/*"}
     request_headers.update(headers or {})
     limit = max_bytes or DEFAULT_MAX_BYTES
-    deadline = time.monotonic() + (
-        deadline_seconds if deadline_seconds else DEFAULT_DEADLINE_SECONDS
-    )
+    remaining = remaining_search_seconds()
+    if remaining is not None and remaining <= 0:
+        raise budget_exhausted(budget_scope())
+    if remaining is not None:
+        timeout = min(timeout, remaining)
+    transfer = deadline_seconds if deadline_seconds is not None else DEFAULT_DEADLINE_SECONDS
+    if remaining is not None:
+        transfer = min(transfer, remaining)
+    deadline = time.monotonic() + max(0.0, transfer)
     try:
         with safe_urlopen(url, timeout=timeout, headers=request_headers, data=data,
                           allow_private_hosts=allow_private_hosts,
@@ -160,7 +178,12 @@ def fetch_url_text(
             body = read_body_with_deadline(resp, limit, deadline)
     except urllib.error.HTTPError as exc:
         raise _classify_http_error(exc) from exc
-    except (OperationTimeoutError, ExtractionError):
+    except OperationTimeoutError:
+        remaining = remaining_search_seconds()
+        if remaining is not None and remaining <= 0:
+            raise budget_exhausted(budget_scope()) from None
+        raise
+    except ExtractionError:
         raise
     except Exception as exc:
         # Policy blocks (ValueError / SecurityBlockedError) are not fetch
@@ -175,6 +198,9 @@ def fetch_url_text(
         detail = str(exc)
         low = detail.lower()
         if "timed out" in low or "timeout" in low:
+            remaining = remaining_search_seconds()
+            if remaining is not None and remaining <= 0:
+                raise budget_exhausted(budget_scope()) from exc
             raise OperationTimeoutError("fetch timed out", detail="timeout") from exc
         raise PageUnavailableError("fetch failed", detail=detail[:300]) from exc
     text = body.decode("utf-8", errors="replace")
@@ -215,6 +241,6 @@ def fetch_search_page(
         url,
         timeout=timeout,
         max_bytes=max_bytes,
-        deadline_seconds=deadline_seconds,
+        deadline_seconds=deadline_seconds if deadline_seconds is not None else timeout,
         headers={"Accept": "text/html,application/xhtml+xml;q=0.9,*/*;q=0.8"},
     )

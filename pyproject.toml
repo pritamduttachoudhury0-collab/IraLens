@@ -31,6 +31,8 @@ dependencies = [
     # Isolated V8 runtime (libmini_racer, ISC) used by the internally vendored
     # browser engine subsystem (iralens._internal.browser_engine).
     "mini-racer>=0.14.0,<1.0",
+    # Challenge handoff captures a real page/DOM PNG without a GPU or download.
+    "pillow>=10.1",
 ]
 
 [project.optional-dependencies]

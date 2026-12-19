@@ -308,6 +308,10 @@ def _separate_device_dir() -> Path | None:
     for candidate in (Path("/dev/shm"), Path("/run")):
         try:
             if candidate.is_dir() and os.stat(candidate).st_dev != os.stat(here).st_dev:
+                # Being mounted is not enough: locked-down hosts may expose a
+                # different device that is not writable by the test user.
+                with tempfile.TemporaryDirectory(prefix="iralens-exdev-probe-", dir=candidate):
+                    pass
                 return candidate
         except OSError:  # pragma: no cover - defensive
             continue
@@ -315,25 +319,26 @@ def _separate_device_dir() -> Path | None:
 
 
 @pytest.mark.skipif(_separate_device_dir() is None,
-                    reason="no second filesystem available to force a real EXDEV")
+                    reason="no writable second filesystem available to force a real EXDEV")
 def test_cross_device_staging_still_installs(tmp_path, monkeypatch):
     """A stage on another filesystem must not crash the install (real EXDEV)."""
     other = _separate_device_dir()
     assert other is not None
-    foreign = Path(tempfile.mkdtemp(prefix="iralens-exdev-", dir=str(other)))
-    monkeypatch.setattr(install_mod, "_mkdtemp",
-                        lambda prefix="", dir=None: tempfile.mkdtemp(prefix=prefix, dir=str(foreign)))
-    monkeypatch.setattr(install_mod, "probe_command", _ok_probe)
-    archive = _make_archive(tmp_path)
-    _capture_download(monkeypatch, archive)
+    with tempfile.TemporaryDirectory(prefix="iralens-exdev-", dir=other) as temporary:
+        foreign = Path(temporary)
+        monkeypatch.setattr(install_mod, "_mkdtemp",
+                            lambda prefix="", dir=None: tempfile.mkdtemp(prefix=prefix, dir=str(foreign)))
+        monkeypatch.setattr(install_mod, "probe_command", _ok_probe)
+        archive = _make_archive(tmp_path)
+        _capture_download(monkeypatch, archive)
 
-    dest = tmp_path / "cache"
-    path = install_engine(dest, expected_sha256=hashlib.sha256(archive).hexdigest(),
-                          sleep=lambda s: None)
-    assert path.is_file()
-    assert path.read_bytes() == b"#!/bin/sh\necho 0.2.4\n"
-    assert os.access(path, os.X_OK)                      # mode preserved by the copy fallback
-    assert not list(foreign.glob(".install-*"))          # foreign stage also cleaned up
+        dest = tmp_path / "cache"
+        path = install_engine(dest, expected_sha256=hashlib.sha256(archive).hexdigest(),
+                              sleep=lambda s: None)
+        assert path.is_file()
+        assert path.read_bytes() == b"#!/bin/sh\necho 0.2.4\n"
+        assert os.access(path, os.X_OK)                      # mode preserved by the copy fallback
+        assert not list(foreign.glob(".install-*"))          # foreign stage also cleaned up
 
 
 def test_place_falls_back_to_copy_on_exdev(tmp_path, monkeypatch):

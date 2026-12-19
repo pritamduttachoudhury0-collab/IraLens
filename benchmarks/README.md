@@ -55,13 +55,23 @@ could not run, it appends nothing and says what failed.
 * **quality** — a query is answered when one of its top-5 results is on an
   acceptable domain or contains an expected phrase. Reported per split; the
   held-out split must land within 5 points of dev and is never tuned against.
+  `free_replacement_rate` is conservative: a gold hit counts only when no
+  keyed lane was attempted. A configured key is never evidence of keyless
+  replacement.
 * **freshness** — for queries whose subject moves (`recency_days`), the
   fraction with a dated top-5 result inside the window. Informational: most
   public SERPs ship no dates at all, so this is honest context, not a gate.
 * **engine redundancy** — each engine is queried *alone* over a
-  category-balanced sample; the threshold needs 2+ engines above 80% solo.
-  `solo_saver` counts how often an engine was the only one to answer a query,
-  so a single engine cannot silently become the whole system.
+  category-balanced sample; the threshold needs 2+ distinct known index
+  families above 80% solo. Bing/DuckDuckGo and API/HTML variants of the same
+  index are grouped. `solo_saver` counts when one tested lane alone returned
+  any result; `solo_quality_saver` counts when only one met the frozen gold
+  predicate. Both are separate from aggregate `provider_contributions`, which
+  reports actual attempts, raw hits and final shared/exclusive results.
+  Per-query `budget` also records the effective timeout, elapsed time, global
+  exhaustion and providers whose fair slices expired; outcomes distinguish
+  `budget_scope=provider` from `budget_scope=search`. A skipped lane is not
+  a keyed attempt unless it made a physical attempt before yielding.
 * **latency** — wall-clock per `search_api` call (p50/p95) and per `read`
   (p95). Nearest-rank percentiles, no interpolation.
 * **extraction** — a URL passes when its required phrase appears in the

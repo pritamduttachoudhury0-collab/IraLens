@@ -46,6 +46,17 @@ def test_capture_lane_records_raw_response_and_hits(monkeypatch,
     assert data["captures"][0]["lane"] == "brave"
 
 
+def test_capture_lane_records_html_transport_for_public_engines(monkeypatch) -> None:
+    from iralens.search.engines import bing
+
+    html = '<div id="b_results"><li class="b_algo"><h2><a href="https://example.org/a">Solar</a></h2></li></div>'
+    monkeypatch.setattr(bing, "fetch_serp_html", lambda context, url, timeout: html)
+    payload = capture_live._capture_lane("bing", bing.BingBackend(), "solar", SearchFilters(), None)
+    assert payload["ok"] is True and payload["response"] == html
+    assert payload["request"]["url"].startswith("https://www.bing.com/search?")
+    assert payload["hits"] == [{"title": "Solar", "url": "https://example.org/a"}]
+
+
 def test_capture_lane_captures_refusals_honestly(monkeypatch) -> None:
     from iralens.errors import SourceUnavailableError
 

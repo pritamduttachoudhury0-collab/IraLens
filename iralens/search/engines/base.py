@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import json
 import threading
+import time
 from abc import ABC, abstractmethod
 from typing import Any, Dict, List
 
@@ -122,7 +123,7 @@ def as_html(raw: Any) -> str:
     return "" if raw is None else str(raw)
 
 
-def fetch_rendered_html(context: Any, url: str, timeout: int) -> str:
+def fetch_rendered_html(context: Any, url: str, timeout: float) -> str:
     """Navigate the shared browser engine and return the rendered document HTML.
 
     Serialized on a process-wide lock: the engine holds one current page, so
@@ -131,11 +132,13 @@ def fetch_rendered_html(context: Any, url: str, timeout: int) -> str:
     """
     engine = context.engine()
     with _NAV_LOCK:
-        engine.navigate(url, wait_until="domcontentloaded", timeout=timeout)
+        # Search-engine walls are classified as provider failures, not user
+        # handoffs: there is no owning read operation to resume here.
+        engine.navigate(url, wait_until="domcontentloaded", timeout=timeout, handoff="off")
         return as_html(engine.evaluate_js("document.documentElement.outerHTML"))
 
 
-def fetch_serp_html(context: Any, url: str, timeout: int) -> str:
+def fetch_serp_html(context: Any, url: str, timeout: float) -> str:
     """SERP HTML for one URL: direct HTTP first, rendered engine as fallback.
 
     free engines fetch results pages directly over SSRF-safe HTTP, so
@@ -147,16 +150,19 @@ def fetch_serp_html(context: Any, url: str, timeout: int) -> str:
     A policy block (SSRF / invalid URL) is never routed around: it propagates
     immediately instead of being retried through another transport.
     """
-    from ...errors import SecurityBlockedError
+    from ...errors import RateLimitedError, SecurityBlockedError
     from ...fetch import fetch_search_page
 
+    deadline = time.monotonic() + max(0.001, timeout)
     try:
         html = fetch_search_page(url, timeout=timeout)
-    except (ValueError, SecurityBlockedError):
+    except (ValueError, SecurityBlockedError, RateLimitedError):
         raise
     except Exception as direct_exc:
+        if time.monotonic() >= deadline:
+            raise direct_exc from None
         try:
-            return fetch_rendered_html(context, url, timeout)
+            return fetch_rendered_html(context, url, max(0.001, deadline - time.monotonic()))
         except (ValueError, SecurityBlockedError):
             raise
         except Exception:
@@ -165,9 +171,9 @@ def fetch_serp_html(context: Any, url: str, timeout: int) -> str:
             raise direct_exc from None
     # A block page through the direct transport is exactly when a rendered
     # browser has the best chance (JS challenges); give it one try.
-    if classify_block(html or ""):
+    if classify_block(html or "") and time.monotonic() < deadline:
         try:
-            rendered = fetch_rendered_html(context, url, timeout)
+            rendered = fetch_rendered_html(context, url, max(0.001, deadline - time.monotonic()))
             return rendered
         except Exception:
             return html

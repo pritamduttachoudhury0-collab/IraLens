@@ -159,10 +159,62 @@ class VerificationRequiredError(PageUnavailableError):
 
     def to_dict(self) -> dict:
         data = super().to_dict()
-        if self.verdict is not None and hasattr(self.verdict, "to_dict"):
-            data["verification"] = self.verdict.to_dict()
+        from .security import scrub_url_credentials
+
+        verdict = self.verdict.to_dict() if hasattr(self.verdict, "to_dict") else self.verdict
+        if isinstance(verdict, dict):
+            if verdict.get("solver") == "human-operator":
+                from .handoff import safe_report
+                verdict = safe_report(verdict)
+            def scrub(value):
+                if isinstance(value, str):
+                    return scrub_url_credentials(value)
+                if isinstance(value, dict):
+                    return {k: scrub(v) for k, v in value.items() if k not in ("answer", "token", "cookies", "storage_state")}
+                if isinstance(value, (list, tuple)):
+                    return [scrub(v) for v in value]
+                return value
+            data["verification"] = scrub(verdict)
         if self.url:
-            data["url"] = self.url
+            data["url"] = scrub_url_credentials(self.url)
+        return data
+
+
+class HumanVerificationRequiredError(VerificationRequiredError):
+    """A puzzle is paused for the operator, not a failed read."""
+
+    error_type = "human_verification_required"
+
+    def __init__(self, message: str = "human verification is required; the operation is paused", *,
+                 handoff_id: str, screenshot_path: str = "", challenge: Optional[Dict[str, Any]] = None,
+                 resume_hint: str = "", instruction: str = "", expires_at: str = "",
+                 screenshot_warnings: Optional[list] = None, hint: str = "", detail: str = "") -> None:
+        from .security import scrub_url_credentials
+
+        self.handoff_id = str(handoff_id)
+        self.screenshot_path = scrub_url_credentials(screenshot_path)
+        source = challenge or {}
+        self.challenge = {}
+        for key in ("kind", "provider", "marker", "page_url", "http_status"):
+            value = source.get(key)
+            self.challenge[key] = (value if isinstance(value, int) and not isinstance(value, bool) else None) if key == "http_status" else (scrub_url_credentials(value) if isinstance(value, str) else "")
+        self.resume_hint = scrub_url_credentials(resume_hint or (f"Call challenge_resolve(handoff_id='{self.handoff_id}', answer=... or done=true), or challenge_abort." if self.handoff_id else ""))
+        self.instruction = scrub_url_credentials(instruction or "Solve this challenge, or click done after solving it in your own browser.")
+        self.expires_at = str(expires_at)
+        self.screenshot_warnings = [scrub_url_credentials(str(w)) for w in (screenshot_warnings or [])]
+        super().__init__(scrub_url_credentials(message), hint=scrub_url_credentials(hint or self.resume_hint),
+                         detail=detail, verdict=self.challenge, url=str(self.challenge.get("page_url") or ""))
+
+    def to_dict(self) -> dict:
+        data = super().to_dict()
+        data.update(handoff_id=self.handoff_id, screenshot_path=self.screenshot_path,
+                    challenge=dict(self.challenge), resume_hint=self.resume_hint)
+        if self.instruction:
+            data["instruction"] = self.instruction
+        if self.expires_at:
+            data["expires_at"] = self.expires_at
+        if self.screenshot_warnings:
+            data["screenshot_warnings"] = list(self.screenshot_warnings)
         return data
 
 
@@ -287,10 +339,19 @@ def classify_error(
     *,
     hint: str = "",
     detail: str = "",
+    handoff_id: str = "",
+    screenshot_path: str = "",
+    challenge: Optional[Dict[str, Any]] = None,
+    resume_hint: str = "",
 ) -> IraLensError:
     """Build the right error subclass from a machine-readable type name."""
+    if error_type == "human_verification_required":
+        return HumanVerificationRequiredError(message, hint=hint, detail=detail, handoff_id=handoff_id,
+                                              screenshot_path=screenshot_path, challenge=challenge,
+                                              resume_hint=resume_hint)
     mapping = {
         "page_unavailable": PageUnavailableError,
+        "verification_required": VerificationRequiredError,
         "navigation_failed": NavigationError,
         "source_unavailable": SourceUnavailableError,
         "search_engines_failed": SearchEnginesFailedError,

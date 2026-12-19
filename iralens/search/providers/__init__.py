@@ -20,6 +20,7 @@ from .base import (
     ProviderSpec,
     QuotaSpec,
     QueryShape,
+    index_family,
     is_general_index,
 )
 from .quota import QuotaTracker
@@ -32,6 +33,7 @@ __all__ = [
     "ProviderSpec",
     "QuotaSpec",
     "QueryShape",
+    "index_family",
     "is_general_index",
     "QuotaTracker",
     "ProviderRecord",

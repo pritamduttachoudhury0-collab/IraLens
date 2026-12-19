@@ -188,6 +188,9 @@ def test_verification_status_helper():
 class _StaticContext:
     class _Config:
         def get(self, key, default=None):
+            # This fixture tests the legacy stop-without-escalation path.
+            if key in ("challenge.handoff", "challenge_handoff"):
+                return "off"
             return default
 
     def __init__(self) -> None:

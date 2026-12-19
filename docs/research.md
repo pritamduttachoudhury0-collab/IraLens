@@ -25,6 +25,13 @@ with IraLens() as lens:
 ```
 
 MCP: the `research` tool takes `question` and an `options` object with the same keys.
+Human handoff is on by default for page reads; `ask` and `on` are equivalent.
+The Python, CLI and MCP research operations also accept `handoff=off` to
+disable it, an optional `handoff_timeout`, and a Python `handoff_callback`.
+A verified source is marked
+`operator_verified`, with `read_after_operator_verification_at` and a handoff
+ID in sources, provenance and the replay trace. Timeout, abort or a failed
+refetch is recorded as a typed read failure; other sources still continue.
 
 ## Options
 

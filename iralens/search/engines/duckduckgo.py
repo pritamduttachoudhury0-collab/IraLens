@@ -12,12 +12,14 @@ Everything else is post-filtered or unsupported.
 
 from __future__ import annotations
 
+import time
 import urllib.parse
 from dataclasses import dataclass, field
 from html.parser import HTMLParser
 from typing import Any, Dict, List, Optional
 
-from ...errors import ExtractionError, SourceUnavailableError
+from ...errors import ExtractionError, IraLensError, OperationTimeoutError, RateLimitedError, SecurityBlockedError, SourceUnavailableError
+from ...provider_policy import budget_exhausted, budget_scope, provider_timeout, remaining_search_seconds
 from ...reliability import classify_block
 from ...search.schema import SearchFilters, SearchHit
 from .base import EMULATED, NATIVE, POST, UNSUPPORTED, SearchBackend, fetch_serp_html
@@ -128,8 +130,8 @@ class DuckDuckGoBackend(SearchBackend):
 
     def search(self, query: str, filters: SearchFilters, limit: int, context: Any,
                *, offset: int = 0) -> List[SearchHit]:
-        cfg = getattr(context, "config", None)
-        timeout = int(cfg.get("search_timeout_seconds", 45)) if cfg else 45
+        timeout = provider_timeout(self.name, context)
+        deadline = time.monotonic() + timeout
         # `query` is the built query text (transport: direct HTTP first,
         # rendered engine only as fallback — see fetch_serp_html).
         encoded = urllib.parse.quote_plus(query)
@@ -138,10 +140,20 @@ class DuckDuckGoBackend(SearchBackend):
         offset_param = f"&s={int(offset)}" if offset else ""
         last_error: Optional[Exception] = None
         for endpoint in ENDPOINTS:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                active = remaining_search_seconds()
+                if active is not None and active <= 0:
+                    raise budget_exhausted(budget_scope())
+                break
+            if remaining >= timeout - 0.01:
+                remaining = timeout
             try:
                 html = fetch_serp_html(context,
                                        endpoint.format(q=encoded) + region + offset_param,
-                                       timeout)
+                                       max(0.001, min(timeout, remaining)))
+            except (RateLimitedError, SecurityBlockedError):
+                raise
             except Exception as exc:  # engine errors are classified by the caller
                 last_error = exc
                 continue
@@ -165,5 +177,9 @@ class DuckDuckGoBackend(SearchBackend):
                 raise ExtractionError(f"{self.name} results layout not recognized", detail="layout_changed")
             last_error = ExtractionError(f"{self.name} returned no parseable page")
         if last_error is not None:
-            raise SourceUnavailableError(f"{self.name} search failed", detail=str(last_error))
+            if isinstance(last_error, IraLensError):
+                raise last_error
+            raise SourceUnavailableError(f"{self.name} search failed", detail=type(last_error).__name__)
+        if time.monotonic() >= deadline:
+            raise OperationTimeoutError("duckduckgo search deadline exceeded", detail="timeout")
         return []

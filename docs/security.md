@@ -43,18 +43,19 @@ internal targets.
    Protocol server is deliberately not vendored, so there is no WebSocket
    control port: the engine speaks MCP over stdio only.
 5c. **Verification pages stop the read.** A CAPTCHA, bot-check interstitial,
-   login wall, or access-denied page is detected and raised as
-   `verification_required` rather than returned as content. It is never retried
-   through another transport, and only the page's marker phrase and provider
-   name are retained — never page content. This applies to the browser tier
-   as well as the static reader: a challenge page that renders cleanly is
-   still a challenge page. A JavaScript interstitial is waited out (the
-   page's own script computes a clearance cookie; the engine waits for it
-   and refetches the page), and an interactive widget is only answered when
-   the operator configured a solving service with their own account and API
-   key — the key reaches that service and nothing else, and the provider,
-   the outcome and the site key are reported. Without a configured service,
-   a challenge is reported and never bypassed.
+   login wall, or access-denied page is never returned as content. A page
+   read pauses for a human by default on CAPTCHA/bot checks; an explicit
+   `handoff=off`, timeout, abort, failed refetch, login or access denial yields
+   `verification_required`. Only the page's marker phrase and provider name
+   are retained publicly — never page content. This applies to the browser
+   tier and the static reader. With handoff off, opt-in stealth can wait for
+   a JavaScript interstitial (the page's own script computes a clearance
+   cookie), and an interactive widget can be answered by a solving service
+   configured with the operator's own account and API key — the key reaches
+   that service and nothing else. Human handoff answers and cookies are kept
+   in owner-only private files, never in public status. The original browser
+   refetches before success is reported; search-provider walls are still
+   classified as failures, not paused for human input.
 6. **Third-party reader (opt-in).** Reads are local-first: direct fetch
    plus local extraction, no third party. Only if you opt in
    (`IRALENS_READ_REMOTE_READER_ENABLED=1`) does the remote reader

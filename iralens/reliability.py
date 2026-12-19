@@ -8,11 +8,12 @@ passed in from `settings.Settings`; nothing here reads global state.
 
 from __future__ import annotations
 
+import math
 import os
 import re
 import sqlite3
 import threading
-from contextlib import contextmanager
+from contextlib import AbstractContextManager, contextmanager
 import time
 from dataclasses import dataclass
 from pathlib import Path
@@ -21,6 +22,7 @@ from typing import Any, Callable, Dict, Iterator, Optional, Tuple, TypeVar
 from .config import state_dir
 
 from .errors import IraLensError, OperationTimeoutError, SourceUnavailableError
+from .provider_policy import DETAIL_PROVIDER_BUDGET, KIND_BUDGET_EXHAUSTED
 
 T = TypeVar("T")
 
@@ -84,8 +86,11 @@ def classify_block(text: str, *, status: Optional[int] = None) -> Optional[str]:
 
 
 def is_transient(exc: BaseException) -> bool:
+    from .errors import RateLimitedError
+    if isinstance(exc, RateLimitedError):
+        return False
     if isinstance(exc, OperationTimeoutError):
-        return True
+        return exc.detail not in (KIND_BUDGET_EXHAUSTED, DETAIL_PROVIDER_BUDGET)
     if isinstance(exc, (SourceUnavailableError, IraLensError)):
         low = f"{exc.message} {exc.detail}".lower()
         return any(marker in low for marker in _TRANSIENT_MARKERS)
@@ -94,6 +99,11 @@ def is_transient(exc: BaseException) -> bool:
 
 def failure_kind(exc: BaseException) -> str:
     """Map an exception to a failure kind used by the fallback chain."""
+    from .errors import RateLimitedError
+    if isinstance(exc, RateLimitedError):
+        return KIND_RATE_LIMITED
+    if getattr(exc, "detail", "") in (KIND_BUDGET_EXHAUSTED, DETAIL_PROVIDER_BUDGET):
+        return KIND_BUDGET_EXHAUSTED
     text = f"{getattr(exc, 'message', '')} {getattr(exc, 'detail', '')} {exc}"
     block = classify_block(text)
     if block:
@@ -186,7 +196,8 @@ class CircuitBreaker:
             self._probing.discard(key)
             count = self._failures.get(key, 0) + 1
             self._failures[key] = count
-            if count >= self.threshold or key in self._opened_at:
+            if (count >= self.threshold or key in self._opened_at
+                    or kind in (KIND_CAPTCHA, KIND_RATE_LIMITED)):
                 self._opened_at[key] = self._clock()
 
 
@@ -424,6 +435,23 @@ class ConcurrencyGate:
     def __exit__(self, *exc_info) -> None:
         self._sem.release()
 
+    @contextmanager
+    def guard_until(self, deadline: float) -> Iterator[None]:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise OperationTimeoutError("search budget exhausted while waiting for a search slot",
+                                        detail=KIND_BUDGET_EXHAUSTED)
+        if not self._sem.acquire(timeout=min(self._timeout, remaining)):
+            if time.monotonic() >= deadline:
+                raise OperationTimeoutError("search budget exhausted while waiting for a search slot",
+                                            detail=KIND_BUDGET_EXHAUSTED)
+            raise OperationTimeoutError("too many concurrent searches; retry shortly",
+                                        hint=f"concurrency limit is {self.limit}")
+        try:
+            yield
+        finally:
+            self._sem.release()
+
 
 class HostRateLimiter:
     """A polite *rate* budget per host — pacing, not just concurrency.
@@ -569,6 +597,53 @@ class TransportHealthMemory:
 TRANSPORT_HEALTH = TransportHealthMemory()
 
 
+class ProviderPacer:
+    """Per-engine minimum gaps and Retry-After, shared by one SearchEngine.
+
+    Reservations are made under a lock before sleeping, so concurrent calls
+    to the same engine cannot all wake at once. The caller can inject a clock
+    and sleep function for deterministic tests; no network call is made here.
+    """
+
+    def __init__(self, intervals: Optional[Dict[str, float]] = None, *,
+                 clock: Callable[[], float] = time.monotonic,
+                 sleep: Callable[[float], None] = time.sleep) -> None:
+        self.intervals = {str(k): max(0.0, float(v)) for k, v in (intervals or {}).items()}
+        self._clock = clock
+        self._sleep = sleep
+        self._last: Dict[str, float] = {}
+        self._cooldowns: Dict[str, float] = {}
+        self._lock = threading.Lock()
+
+    def wait(self, key: str, *, deadline: Optional[float] = None) -> float:
+        gap = self.intervals.get(key, 0.0)
+        with self._lock:
+            now = self._clock()
+            previous = self._last.get(key)
+            at = max(now, self._cooldowns.get(key, 0.0),
+                     (previous + gap) if previous is not None else now)
+            delay = max(0.0, at - now)
+            if deadline is not None and at >= deadline:
+                raise OperationTimeoutError("search budget exhausted while pacing a provider", detail=KIND_BUDGET_EXHAUSTED)
+            self._last[key] = at
+        if delay:
+            self._sleep(delay)
+        return delay
+
+    def wait_until(self, key: str, deadline: float) -> float:
+        return self.wait(key, deadline=deadline)
+
+    def note_retry_after(self, key: str, seconds: float) -> None:
+        try:
+            value = float(seconds)
+        except (TypeError, ValueError, OverflowError):
+            return
+        if value <= 0 or not math.isfinite(value):
+            return
+        with self._lock:
+            self._cooldowns[key] = max(self._cooldowns.get(key, 0.0), self._clock() + value)
+
+
 class PerSiteConcurrencyGate:
     """Polite concurrency gate per target host or engine name.
 
@@ -578,28 +653,44 @@ class PerSiteConcurrencyGate:
     rate-limiting, bot challenges, or provider degradation.
     """
 
-    def __init__(self, limit: int = 3, acquire_timeout: float = 15.0) -> None:
+    def __init__(self, limit: int = 3, acquire_timeout: float = 15.0,
+                 limits: Optional[Dict[str, int]] = None) -> None:
         self.limit = max(1, limit)
         self.acquire_timeout = acquire_timeout
+        self.limits = {str(k): max(1, int(v)) for k, v in (limits or {}).items()}
         self._sems: Dict[str, threading.BoundedSemaphore] = {}
         self._lock = threading.Lock()
 
     def _sem(self, key: str) -> threading.BoundedSemaphore:
         with self._lock:
             if key not in self._sems:
-                self._sems[key] = threading.BoundedSemaphore(self.limit)
+                self._sems[key] = threading.BoundedSemaphore(self.limits.get(key, self.limit))
             return self._sems[key]
 
     @contextmanager
-    def guard(self, key: str, timeout: Optional[float] = None) -> Iterator[None]:
+    def guard(self, key: str, timeout: Optional[float] = None,
+              deadline: Optional[float] = None) -> Iterator[None]:
         sem = self._sem(key)
         to = self.acquire_timeout if timeout is None else timeout
+        if deadline is not None:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise OperationTimeoutError("search budget exhausted while acquiring a provider slot",
+                                            detail=KIND_BUDGET_EXHAUSTED)
+            to = min(to, remaining)
         if not sem.acquire(timeout=to):
+            if deadline is not None and time.monotonic() >= deadline:
+                raise OperationTimeoutError("search budget exhausted while acquiring a provider slot",
+                                            detail=KIND_BUDGET_EXHAUSTED)
             raise OperationTimeoutError(
                 f"too many concurrent requests to {key}; retry shortly",
-                hint=f"polite per-site limit is {self.limit}",
+                hint=f"polite per-site limit is {self.limits.get(key, self.limit)}",
             )
         try:
             yield
         finally:
             sem.release()
+
+    def guard_until(self, key: str, deadline: float) -> AbstractContextManager[None]:
+        """Acquire without waiting past the active provider or search budget."""
+        return self.guard(key, deadline=deadline)

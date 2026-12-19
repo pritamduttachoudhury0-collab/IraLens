@@ -79,11 +79,11 @@ repository, but the upload needs the project's PyPI account
 
 | Feature | What you get |
 |---|---|
-| **Search** | Keyless general engines (DuckDuckGo, Bing — experimental —, Mojeek fallback, Wikimedia API, optional self-hosted SearXNG) plus a quota-aware **provider mesh**: independent keyless indexes (Marginalia, Mwmbl), the Common Crawl index with native `site:`, and optional free-tier lanes (Brave, Tavily, Google PSE — reserved for hard date+site shapes) behind `iralens configure providers`, all $0 and all optional; intent-routed GDELT news, Crossref/arXiv/Stack Exchange/GitHub public APIs; adaptive query forms; ranked results, cross-engine dedup, explainable scores, per-provider quota spend in the diagnostics, and honest coverage/degradation reporting. These additions are provider-dependent; see the frozen live benchmark and `KNOWN_LIMITATIONS.md` for measured limits. |
+| **Search** | Keyless defaults: Bing, Mwmbl, Brave public HTML, Marginalia, DuckDuckGo and Wikipedia. Mojeek and Google public HTML are explicit opt-ins; a private SearXNG is inserted only when configured. The provider mesh also supports Common Crawl (`site:`) and optional keyed free tiers (Brave, Tavily, Google PSE). Search reports per-provider attempts, failures, final contributions and shared-budget exhaustion; no paid key is required. Intent-routed news and specialist APIs, adaptive query forms, dedup and explainable ranking remain available. Live coverage is network-dependent and unverified for the new public lanes; see `KNOWN_LIMITATIONS.md`. |
 | **News** | News-shaped queries route Bing/Google News RSS, curated publisher feeds and GDELT; results carry real publication dates (kept apart from revision, index-seen and retrieval dates), are page-verified where possible, and are grouped into **stories** with an event timeline and coverage-trend signals. Archive questions ("in 2019", "between 2019 and 2021") route to **publisher sitemaps** instead of recent-only indexes. Regional queries reach local outlets directly — e.g. Assam and Northeast India. A site demanding human verification is reported as `verification_required`, never bypassed. Live relevance measured at **4/25 genuine** on the frozen 25-query set (2026-12-14, freshness 25/25 — relevance is the open dimension); see the measured table and `KNOWN_LIMITATIONS.md`. |
 | **Page reading** | Any URL through specialized readers → fast local static extraction → local browser fallback for JS-heavy pages, with typed errors (`http_403`, `soft_404`, `antibot_challenge`, …) that say exactly what happened. A dead page may be answered by its **Wayback Machine** snapshot — always labelled `archive:wayback` with the capture date; walls are never archived around. |
 | **Documents** | PDF text extraction with ligature/hyphen normalization and a 20 MB cap; scanned PDFs get automatic **local** OCR when `pdftoppm` + `tesseract` are installed — never uploaded. |
-| **Browser** | Integrated native browser engine (`iralens._internal.browser_engine`, V8 + HTML5 DOM): navigate, snapshot, click, fill, extract, evaluate JS, tabs, RFC 6265 cookies, storage state. Bundled out of the box with zero runtime binary downloads; optional stealth tier (one coherent browser identity, off by default); stdio-only control. |
+| **Browser** | Integrated native browser engine (`iralens._internal.browser_engine`, V8 + HTML5 DOM): navigate, snapshot, click, fill, extract, evaluate JS, tabs, RFC 6265 cookies, storage state. Bundled out of the box with zero runtime binary downloads; optional stealth tier (one coherent browser identity, off by default); stdio-only control. Human handoff is on by default (`handoff=ask`); it pauses CAPTCHA/bot checks for an operator and refetches in the same session before reporting success. Use `handoff=off` to disable it. |
 | **API** | Single-node HTTP service (`iralens serve`): native `/v1/search` and `/v1/read`, a Serper-compatible `/search` for a base-URL swap, authenticated metrics, mandatory token on non-loopback binds. |
 | **Research mode** | Bounded multi-round runs that plan queries, read top sources, flag possible contradictions, and return cited statements with a provenance graph and a replayable trace — deterministic by default. |
 | **Safety** | SSRF guards on every URL and inside the engine, DNS-pinned fetches, content-injection flags that demote but never silently drop, credentials in owner-only config scrubbed from all output. |
@@ -122,7 +122,7 @@ Module-level detail: [ARCHITECTURE.md](ARCHITECTURE.md). Design rationale:
 
 ```bash
 iralens search "rust headless browser" --limit 5 --json
-iralens search-api "solar cell efficiency" --include-domain nrel.gov --cache bypass
+iralens search-api "solar cell efficiency" --include-domain nrel.gov --cache bypass --timeout 10
 iralens open https://github.com/owner/repo          # source-aware open
 iralens read https://example.com --max-chars 8000
 iralens navigate URL && iralens click "a.next" && iralens extract '{"rows[]": "tr"}'
@@ -264,15 +264,18 @@ says so. `iralens install-engine` is an optional upgrade to a native binary,
 not a requirement. Research output is evidence leads, not verified answers.
 
 Sites that answer with a CAPTCHA, a bot check, a login wall, or an
-access-denied page are **reported, not solved**: the read stops with a typed
-`verification_required` error instead of returning the challenge page as if
-it were content, and it is not retried through another transport. The
-optional `stealth` setting keeps one coherent browser identity across the
-whole session — Chrome-shaped request headers, a user agent the page agrees
-with, a fingerprint that does not change between pages — and waits out a
-JavaScript interstitial. It does not forge challenge tokens; an interactive
-CAPTCHA is only answered when you configure a solving service with your own
-account and key. See the
+access-denied page are **reported, not bypassed**. By default, CAPTCHA and
+bot checks pause for a human operator and refetch in the same browser session;
+login walls and access denials still stop immediately. Use `handoff=off` to
+disable the pause and receive a typed `verification_required` error instead.
+Challenge pages are never returned as content. The optional `stealth` setting
+keeps one coherent browser identity across the whole session — Chrome-shaped
+request headers, a user agent the page agrees with, a fingerprint that does
+not change between pages — and waits out a JavaScript interstitial when handoff
+is off. It does not forge challenge tokens; an interactive CAPTCHA can be
+answered by a human through `handoff=ask` (also called `on`) or by a
+separately configured solving service using your own account and key when
+handoff is off. See the
 [security model](docs/security.md) and the full list of limits in
 [KNOWN_LIMITATIONS.md](KNOWN_LIMITATIONS.md).
 

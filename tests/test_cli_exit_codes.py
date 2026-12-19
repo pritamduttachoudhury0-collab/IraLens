@@ -101,6 +101,11 @@ def test_search_api_engines_failed_exits_4(fake_lens):
     assert _run(["--json", "search-api", "q"]) == cli.EXIT_ENGINES_FAILED
 
 
+def test_search_api_budget_exhausted_exits_4(fake_lens):
+    FakeLens.api_response = _response("budget_exhausted")
+    assert _run(["--json", "search-api", "q", "--timeout", "0.25"]) == cli.EXIT_ENGINES_FAILED
+
+
 def test_search_api_filtered_out_is_zero(fake_lens):
     FakeLens.api_response = _response("filtered_out")
     assert _run(["--json", "search-api", "q"]) == cli.EXIT_OK
