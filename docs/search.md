@@ -74,6 +74,24 @@ The configured general chain is `bing -> mwmbl -> brave-web -> marginalia -> duc
   optional **paid-backup** (Brave, Serper, or Tavily) is appended only when
   both its provider and key are configured. No third-party public SearXNG
   host is queried by default.
+- When SQLite FTS5 is available, **local-index** is appended as a last-resort
+  candidate lane (explicit `options.engines` selections remain exact). It
+  stores up to 10,000 public-result metadata records in
+  `~/.iralens/state/search-index.sqlite3`: URL, title, snippet, source names,
+  and reported dates. It does not store queries or fetched page bodies. The
+  corpus may be stale and is not a substitute for live sources. Indexing is
+  best-effort; if FTS5 or a write is unavailable, ordinary search continues.
+  Select `local-index` explicitly to query it directly.
+
+Within each query form, IraLens first requires the configured minimum number
+of result-producing providers, then checks the filtered candidate pool before
+stopping. A provider returning hits is not by itself enough: the initial
+quality gate requires at least two distinct URLs and positively assessed
+good subject coverage; weak, partial, or unassessable coverage continues down
+the provider chain. UNKNOWN is not treated as evidence that a result set is
+sufficient.
+This two-result threshold is a conservative bootstrap, not a calibrated
+quality guarantee, and remains bounded by the shared provider deadline.
 
 Query reformulation is **adaptive** by default: IraLens sends the full query
 first, then tries the next focus/jurisdiction/sub-question form only if the
@@ -196,16 +214,37 @@ a readable label, not a publisher-authored headline.
 | `events` | Story-level view: `clusters[]` (member `urls`, distinct `sources`, `first_report`, `latest_update`, `primary_url`), plus `story_count`, `source_count`, `dated_story_count` and a `note` explaining any exclusion. Publication dates only. Empty for non-news queries. |
 | `trends[]` | Coverage signals: `topic`, `score`, `window`, `source_count`, `story_count`, `evidence[]` (the counts behind the score), `representative_urls`. A visible heuristic — not an official trending list, not a probability, not comparable across queries. |
 
+## Query operators and verification
+
+The query compiler turns unquoted `site:`, `filetype:`, `after:YYYY-MM-DD`,
+and `before:YYYY-MM-DD` operators into structured filters before provider
+routing. Date bounds are inclusive, matching the structured `date_from` /
+`date_to` API. A conflicting operator and structured filter is rejected rather
+than silently choosing one. Quoted phrases and `-excluded` terms are retained
+through every reformulation strategy; missing exact phrases and exclusions
+are restored before provider calls, and results visibly containing a negative
+term are removed.
+
+Search responses include `filters.query_plan.verification`, with PASS / FAIL /
+UNKNOWN counts per explicit constraint and bounded per-result evidence keyed
+by rank and URL. UNKNOWN is intentional: snippets do not establish that a
+phrase is absent from the full page, an undated result cannot prove a date
+constraint, and an absent negative term in a snippet does not prove it is
+absent from the document. `filetype:` is checked against the URL suffix at
+search time; the MIME type or file signature is not fetched by search, and the
+evidence states that limitation. Use the read path when the actual document
+type or full-text phrase must be verified.
+
 ## Filter support by engine
 
-| Filter | duckduckgo | bing | mojeek | wikipedia | gdelt | semantic-search (Exa) | paid-backup |
-|---|---|---|---|---|---|---|---|
-| date_from / date_to | post-filtered | post-filtered | post-filtered | post-filtered | native + post-filtered | post-filtered | post-filtered |
-| include_domains | emulated (`site:`, first domain) + post-filtered | same | emulated + post-filtered | post-filtered | post-filtered | post-filtered | post-filtered |
-| exclude_domains | post-filtered | post-filtered | post-filtered | unsupported | post-filtered | post-filtered | post-filtered |
-| file_type | emulated (`filetype:`) + post-filtered | same | emulated + post-filtered | unsupported | post-filtered | post-filtered | post-filtered |
-| region | native (`kl`) | unsupported | unsupported | unsupported | unsupported | unsupported | unsupported |
-| language | unsupported | native (`setlang`; auto-hint) | unsupported | native (edition selected; auto-detected first) | post-filtered | unsupported | post-filtered |
+| Filter | duckduckgo | bing | mojeek | wikipedia | gdelt | semantic-search (Exa) | paid-backup | local-index |
+|---|---|---|---|---|---|---|---|---|
+| date_from / date_to | post-filtered | post-filtered | post-filtered | post-filtered | native + post-filtered | post-filtered | post-filtered | post-filtered |
+| include_domains | emulated (`site:`, first domain) + post-filtered | same | emulated + post-filtered | post-filtered | post-filtered | post-filtered | post-filtered | post-filtered |
+| exclude_domains | post-filtered | post-filtered | post-filtered | unsupported | post-filtered | post-filtered | post-filtered | post-filtered |
+| file_type | emulated (`filetype:`) + post-filtered | same | emulated + post-filtered | unsupported | post-filtered | post-filtered | post-filtered | post-filtered |
+| region | native (`kl`) | unsupported | unsupported | unsupported | unsupported | unsupported | unsupported | unsupported |
+| language | unsupported | native (`setlang`; auto-hint) | unsupported | native (edition selected; auto-detected first) | post-filtered | unsupported | post-filtered | unsupported |
 
 Brave/Google public HTML emulate `site:`, `-site:` and `filetype:`; dates
 are post-filtered. Marginalia and Mwmbl post-filter domains and dates and
@@ -283,7 +322,7 @@ per key, outside the repository:
 
 | What | Namespace | TTL | Cached? |
 |---|---|---|---|
-| Search responses | `search.v2` | `cache_search_ttl_seconds` (300) | yes, only when there are results and no engine failed |
+| Search responses | `search.v3` | `cache_search_ttl_seconds` (300) | yes, only when there are results and no engine failed |
 | Static page reads | `page.v1` | `cache_page_ttl_seconds` (3600) | yes, when markdown is non-empty |
 | Browser page reads | — | — | **never** (the browser can hold session state) |
 | Authenticated content | — | — | **never** (`cacheable=False` is required) |

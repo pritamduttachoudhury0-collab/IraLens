@@ -51,7 +51,7 @@ class Settings:
     # Stract's public service is retired; its adapter is not a default lane.
     search_engines: Tuple[str, ...] = ("bing", "mwmbl", "brave-web", "marginalia",
                                        "duckduckgo", "wikipedia", "semantic-search")
-    search_min_engines: int = 2            # engines queried for cross-engine agreement
+    search_min_engines: int = 2            # minimum result-producing providers before quality-based stopping
     search_max_results: int = 8
     search_timeout_seconds: float = 45.0  # global provider-chain ceiling; fair slices share it
     search_provider_timeouts: Dict[str, float] = field(default_factory=lambda: dict(DEFAULT_PROVIDER_TIMEOUTS))

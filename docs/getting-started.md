@@ -38,7 +38,7 @@ iralens search "solar cell efficiency" --limit 5     # keyless web search
 iralens read "https://example.com"                   # read one page to clean text
 iralens --json doctor                                # honest capability report, as JSON
 .venv/bin/python scripts/verify_interfaces.py        # CLI + Python + MCP checks
-python -m pytest -q                                  # offline test suite (live tests auto-skip)
+python -m pytest -q                                  # offline by default; live tests require explicit opt-in
 ```
 
 `verify_interfaces.py` prints PASS / FAIL / BLOCKED per check: anything that

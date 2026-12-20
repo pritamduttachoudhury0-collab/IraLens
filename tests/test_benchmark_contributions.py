@@ -1,7 +1,7 @@
 """Benchmark accounting must reflect actual provider observations."""
 from __future__ import annotations
 
-from benchmarks import run_benchmark as bench
+from benchmarks import analyze_failures, run_benchmark as bench
 
 
 class System(bench.System):
@@ -43,6 +43,42 @@ def test_redundancy_counts_distinct_known_index_families_not_transports():
     assert metrics["general_engines_at_threshold"] == sorted(rates)
     assert metrics["independent_index_families_at_threshold"] == ["bing", "brave", "mwmbl"]
     assert set(metrics["independent_engines_at_threshold"]) == {"bing", "brave", "mwmbl"}
+
+
+def test_oracle_candidate_diagnostics_separate_retrieval_from_ranking():
+    candidates = [
+        {"url": f"https://noise{i}.test/page", "title": "Unrelated", "engines": ["bing"]}
+        for i in range(5)
+    ]
+    candidates.append({"url": "https://good.test/result", "title": "Gold answer",
+                       "engines": ["mwmbl"]})
+    scored = bench.score_query(entry("oracle"), bench.SearchObservation(
+        query="oracle", results=candidates, outcomes=[]))
+    assert not scored["quality_hit"]
+    assert scored["oracle_candidate_hit"]
+    assert scored["oracle_rank"] == 6
+    assert scored["ranking_rescue"]
+    assert scored["failure_stage"] == "ranking"
+    assert scored["candidate_judgments"][-1] == {
+        "rank": 6, "host": "good.test", "matched_by": "domain:good.test",
+        "engines": ["mwmbl"],
+    }
+
+
+def test_failure_ledger_summary_counts_oracle_and_ranking_rescues():
+    report = analyze_failures.summarize({"search": {"queries": [
+        {"id": "a", "quality_hit": True, "oracle_candidate_hit": True,
+         "ranking_rescue": False, "failure_stage": "passed"},
+        {"id": "b", "quality_hit": False, "oracle_candidate_hit": True,
+         "ranking_rescue": True, "failure_stage": "ranking"},
+        {"id": "c", "quality_hit": False, "oracle_candidate_hit": False,
+         "ranking_rescue": False, "failure_stage": "provider_empty"},
+    ]}})
+    assert report["query_count"] == 3
+    assert report["oracle_candidate_hits"] == 2
+    assert report["ranking_rescues"] == 1
+    assert report["failure_stages"] == {"passed": 1, "provider_empty": 1, "ranking": 1}
+    assert [row["id"] for row in report["failures"]] == ["b", "c"]
 
 
 def test_benchmark_aggregates_actual_contributions_and_keyed_attempts():

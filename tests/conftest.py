@@ -1,4 +1,5 @@
 # -*- coding: utf-8 -*-
+import os
 import urllib.request
 from pathlib import Path
 
@@ -119,10 +120,29 @@ def cli_command() -> list:
     return [sys.executable, "-m", "iralens"]
 
 
-NETWORK = _has_network()
+def _live_tests_opted_in() -> bool:
+    """Live tests require an explicit opt-in; egress alone is not consent."""
+    return os.environ.get("IRALENS_TEST_ALLOW_LIVE", "").strip().lower() in {
+        "1", "true", "yes",
+    }
+
+
+def _network_if_opted_in() -> bool:
+    # Do not probe the public Internet as a side effect of ordinary pytest
+    # startup. CI's scheduled canary explicitly opts in before invoking pytest.
+    return _has_network() if _live_tests_opted_in() else False
+
+
+LIVE_TESTS_OPTED_IN = _live_tests_opted_in()
+NETWORK = _network_if_opted_in()
 ENGINE = _has_engine()
 
-live = pytest.mark.skipif(not NETWORK, reason="network unavailable")
+_LIVE_SKIP_REASON = (
+    "network unavailable" if LIVE_TESTS_OPTED_IN
+    else "live tests disabled; set IRALENS_TEST_ALLOW_LIVE=1 to opt in"
+)
+live = pytest.mark.skipif(not NETWORK, reason=_LIVE_SKIP_REASON)
 browser = pytest.mark.skipif(
-    not (NETWORK and ENGINE), reason="network or browser engine unavailable"
+    not (NETWORK and ENGINE),
+    reason=(_LIVE_SKIP_REASON if not NETWORK else "browser engine unavailable"),
 )

@@ -292,25 +292,51 @@ def percentile(values: Sequence[float], fraction: float) -> Optional[float]:
     return round(ordered[index], 3)
 
 
+def _gold_match(entry: Dict[str, Any], result: Dict[str, Any]) -> str:
+    """Return the frozen gold predicate matched by one candidate, if any."""
+    host = host_of(result.get("url", ""))
+    for domain in entry.get("acceptable_domains", []):
+        if domain_matches(host, domain):
+            return f"domain:{domain}"
+    haystack = f"{result.get('title', '')} {result.get('snippet', '')}"
+    for phrase in entry.get("expected_phrases", []) or []:
+        if phrase_present(haystack, phrase):
+            return f"phrase:{phrase}"
+    return ""
+
+
 def score_query(entry: Dict[str, Any], observation: SearchObservation) -> Dict[str, Any]:
-    """A query is answered when a top-5 result is on an acceptable domain or
-    contains an expected phrase."""
+    """Score top-5 quality and retain a privacy-minimized candidate oracle.
+
+    `candidate_judgments` contains only rank, host, source names and the gold
+    predicate outcome, not snippets or full result bodies. With a candidate
+    pool deeper than five, this separates retrieval coverage from ranking.
+    """
     top = observation.results[:5]
-    matched_by = ""
-    for result in top:
-        host = host_of(result.get("url", ""))
-        for domain in entry.get("acceptable_domains", []):
-            if domain_matches(host, domain):
-                matched_by = f"domain:{domain}"
-                break
-        if not matched_by:
-            haystack = f"{result.get('title','')} {result.get('snippet','')}"
-            for phrase in entry.get("expected_phrases", []) or []:
-                if phrase_present(haystack, phrase):
-                    matched_by = f"phrase:{phrase}"
-                    break
-        if matched_by:
-            break
+    candidate_judgments = []
+    for rank, result in enumerate(observation.results, start=1):
+        candidate_judgments.append({
+            "rank": rank,
+            "host": host_of(result.get("url", "")),
+            "matched_by": _gold_match(entry, result),
+            "engines": sorted(set(result.get("engines") or [])),
+        })
+    matched_by = next((item["matched_by"] for item in candidate_judgments[:5]
+                       if item["matched_by"]), "")
+    oracle_match = next((item for item in candidate_judgments if item["matched_by"]), None)
+    statuses = {str(outcome.get("status", "")) for outcome in observation.outcomes}
+    if matched_by:
+        failure_stage = "passed"
+    elif oracle_match:
+        failure_stage = "ranking"
+    elif observation.results:
+        failure_stage = "retrieval_or_gold_predicate_mismatch"
+    elif "failed" in statuses or "skipped" in statuses:
+        failure_stage = "provider_failure_or_budget"
+    elif "empty" in statuses:
+        failure_stage = "provider_empty"
+    else:
+        failure_stage = "no_candidates"
     paid_attempted = any(
         outcome.get("engine") == "paid-backup"
         and (outcome.get("status") != "skipped"
@@ -355,6 +381,11 @@ def score_query(entry: Dict[str, Any], observation: SearchObservation) -> Dict[s
         "keyed_attempted": keyed_attempted,
         "free_quality_hit": bool(matched_by) and not keyed_attempted,
         "matched_by": matched_by,
+        "oracle_candidate_hit": bool(oracle_match),
+        "oracle_rank": oracle_match["rank"] if oracle_match else None,
+        "ranking_rescue": bool(oracle_match and oracle_match["rank"] > 5),
+        "failure_stage": failure_stage,
+        "candidate_judgments": candidate_judgments,
         "top5": [{"url": r.get("url", ""), "host": host_of(r.get("url", ""))}
                  for r in top],
         "outcomes": observation.outcomes,
@@ -768,6 +799,15 @@ def compute_metrics(*, search: Dict[str, Any], extraction: Dict[str, Any],
         "quality_dev": rate(dev, "quality_hit"),
         "quality_heldout": rate(heldout, "quality_hit"),
         "quality_all": rate(queries, "quality_hit"),
+        # Oracle candidate recall asks whether the frozen gold predicate was
+        # present anywhere in the retrieved candidate pool, regardless of its
+        # displayed rank. It is a diagnostic, never a replacement-score gate.
+        "oracle_candidate_rate": rate(queries, "oracle_candidate_hit"),
+        "ranking_rescue_rate": rate(queries, "ranking_rescue"),
+        "failure_stage_counts": {
+            stage: sum(1 for query in queries if query.get("failure_stage") == stage)
+            for stage in sorted({str(query.get("failure_stage", "unknown")) for query in queries})
+        },
         # A keyless hit that matches the frozen top-5 gold predicate is a
         # defensible replacement; a merely nonempty free result is not.
         "free_replacement_rate": rate(queries, "free_quality_hit"),
@@ -1340,7 +1380,10 @@ def parse_args(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
     parser.add_argument("--read-pace", type=float, default=1.0, help="seconds between URL reads")
     parser.add_argument("--limit", type=int, default=0,
                         help="only the first N corpus entries (smoke runs; recorded in the output)")
-    parser.add_argument("--max-results", type=int, default=5, help="results per query (default 5)")
+    parser.add_argument("--max-results", type=int, default=5,
+                        help="top-k scored for replacement (default 5)")
+    parser.add_argument("--candidate-pool-size", type=int, default=10,
+                        help="results retrieved for oracle diagnostics; scoring stays top-5 (default 10)")
     parser.add_argument("--redundancy-sample", type=int, default=60,
                         help="queries per engine in the redundancy phase (default 60)")
     parser.add_argument("--engines", default="",
@@ -1370,6 +1413,9 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
 
     if args.self_test:
         return run_self_test(log)
+    if args.max_results < 1 or args.candidate_pool_size < 1:
+        print("--max-results and --candidate-pool-size must be positive", file=sys.stderr)
+        return 2
 
     if not (args.all or args.search or args.extraction or args.redundancy or args.honesty
             or args.with_load or args.with_tests):
@@ -1393,8 +1439,10 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         queries = queries[: args.limit]
         urls = urls[: args.limit]
 
-    system = IraLensSystem(max_results=args.max_results)
+    candidate_pool_size = max(args.max_results, args.candidate_pool_size)
+    system = IraLensSystem(max_results=candidate_pool_size)
     log(f"IraLens benchmark {TIMESTAMP} · {len(queries)} queries · {len(urls)} URLs · "
+        f"top-k={args.max_results} candidate-pool={candidate_pool_size} · "
         f"engines={system.engine_names()}")
     try:
         environment = preflight(system)
