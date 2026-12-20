@@ -39,6 +39,7 @@ Useful flags:
 --skip-load                 # everything except the 30-minute load test
 --split dev|heldout|all     # score one split (held-out is scored separately)
 --limit 20 --pace 0         # quick smoke run
+--candidate-pool-size 10    # gather beyond top-5 for oracle diagnostics
 --out DIR                   # where results.json goes
 --self-test                 # validate the harness offline, no network needed
 --allow-cache               # OFF by default: scores must never come from cache
@@ -55,6 +56,15 @@ could not run, it appends nothing and says what failed.
 * **quality** — a query is answered when one of its top-5 results is on an
   acceptable domain or contains an expected phrase. Reported per split; the
   held-out split must land within 5 points of dev and is never tuned against.
+  By default, the runner retrieves a pool of 10 candidates but scores the
+  unchanged top-5 predicate. Each query record includes privacy-minimized
+  `candidate_judgments` (rank, host, source names, and gold match only), an
+  `oracle_candidate_hit`, `oracle_rank`, and a conservative `failure_stage`.
+  This distinguishes a gold candidate found below rank 5 (`ranking`) from one
+  absent from the captured pool; absence is not proof that the index lacks it.
+  `python benchmarks/analyze_failures.py results/results.json` prints the
+  per-query ledger. Increase `--candidate-pool-size` to explore deeper pools;
+  the `quality_hit` and replacement score remain top-5.
   `free_replacement_rate` is conservative: a gold hit counts only when no
   keyed lane was attempted. A configured key is never evidence of keyless
   replacement.

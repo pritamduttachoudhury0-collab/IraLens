@@ -96,6 +96,68 @@ def test_all_failed_reports_engines_failed(tmp_path):
     assert {o.kind for o in resp.outcomes} == {"layout_changed", "unavailable"}
 
 
+def test_query_operators_compile_into_filters_and_keep_original_query(tmp_path):
+    backend = FakeBackend("bing", hits=[
+        ("Task groups guide", "https://docs.python.org/3/library/task-groups.pdf",
+         "Task groups", "2023-06-01"),
+        ("Task groups reference", "https://docs.python.org/3/library/tasks.pdf",
+         "Task groups", "2023-07-01"),
+    ])
+    engine = make_engine(tmp_path, [backend], search_engines=("bing",),
+                         search_min_engines=1, search_mesh_enabled=False)
+    query = ('site:docs.python.org/3 filetype:pdf after:2023-01-01 '
+             'before:2024-01-01 "task groups" -legacy')
+
+    response = engine.search(query, options=SearchOptions(
+        max_results=2, reformulate=False, cache="bypass"))
+
+    assert response.query == query
+    assert backend.calls == ['"task groups" -legacy']
+    assert response.filters["requested"]["include_domains"] == ["docs.python.org"]
+    assert response.filters["requested"]["file_type"] == "pdf"
+    assert response.filters["requested"]["date_from"] == "2023-01-01"
+    assert response.filters["requested"]["date_to"] == "2024-01-01"
+    assert response.filters["query_plan"]["site_scopes"] == ["docs.python.org/3"]
+    assert response.filters["query_plan"]["verification"]["constraints"]["site"]["PASS"] == 2
+    assert response.no_results_reason == "none"
+
+
+def test_quality_stopping_continues_after_two_irrelevant_successful_providers(tmp_path):
+    filler_a = [(f"Generic directory {i}", f"https://filler-a.test/{i}") for i in range(5)]
+    filler_b = [(f"Unrelated page {i}", f"https://filler-b.test/{i}") for i in range(5)]
+    useful = [(f"Rongorongo decipherment source {i}", f"https://useful.test/{i}")
+              for i in range(5)]
+    a = FakeBackend("bing", hits=filler_a)
+    b = FakeBackend("mwmbl", hits=filler_b)
+    c = FakeBackend("brave-web", hits=useful)
+    engine = make_engine(tmp_path, [a, b, c], search_engines=("bing", "mwmbl", "brave-web"),
+                         search_min_engines=2, search_mesh_enabled=False)
+
+    response = engine.search("Rongorongo decipherment", options=SearchOptions(
+        max_results=5, reformulate=False, cache="bypass"))
+
+    assert a.calls and b.calls and c.calls
+    assert response.coverage["status"] == "good"
+    assert any("rongorongo" in result.title.lower() for result in response.results)
+
+
+def test_quality_stopping_ends_after_sufficient_results(tmp_path):
+    good = [(f"Rongorongo decipherment source {i}", f"https://useful.test/{i}")
+            for i in range(5)]
+    a = FakeBackend("bing", hits=good)
+    b = FakeBackend("mwmbl", hits=good)
+    c = FakeBackend("brave-web", hits=good)
+    engine = make_engine(tmp_path, [a, b, c], search_engines=("bing", "mwmbl", "brave-web"),
+                         search_min_engines=2, search_mesh_enabled=False)
+
+    response = engine.search("Rongorongo decipherment", options=SearchOptions(
+        max_results=5, reformulate=False, cache="bypass"))
+
+    assert response.coverage["status"] == "good"
+    assert a.calls and b.calls
+    assert not c.calls
+
+
 def test_agreement_queries_second_engine_and_ranks_shared_page_higher(tmp_path):
     a = FakeBackend("duckduckgo", hits=[("Solar report", "https://a.example.edu/solar"),
                                         ("Only A", "https://onlya.test/x")])
@@ -115,6 +177,7 @@ def test_filters_post_applied_and_reported(tmp_path):
     hits = [("Old", "https://news.example.com/a", "", "2019-01-01"),
             ("New", "https://news.example.com/b", "", "2020-06-01"),
             ("Unknown date", "https://other.org/c", "", None),
+            ("Invalid date", "https://other.org/invalid", "", "not-a-date"),
             ("Off domain", "https://blocked.test/d", "", "2020-06-01"),
             ("PDF", "https://files.example.com/paper.pdf", "", None)]
     engine = make_engine(tmp_path, [FakeBackend("duckduckgo", hits=hits)], search_engines=("duckduckgo",),
@@ -124,8 +187,17 @@ def test_filters_post_applied_and_reported(tmp_path):
     titles = [r.title for r in resp.results]
     assert "Old" not in titles and "Off domain" not in titles
     assert "Unknown date" in titles            # unknown dates are kept, and counted
-    assert resp.filters["report"]["date_unknown_kept"] >= 1
+    assert "Invalid date" in titles            # malformed dates are also UNKNOWN, not lexically compared
+    assert resp.filters["report"]["date_unknown_kept"] >= 2
+    assert resp.filters["report"]["date_invalid_kept"] == 1
     assert resp.filters["report"]["dropped"] == 2
+
+    strict = engine.search("news", filters=SearchFilters.build(
+        date_from="2020-01-01", exclude_unknown_dates=True),
+        options=SearchOptions(reformulate=False, cache="bypass"))
+    strict_titles = [result.title for result in strict.results]
+    assert "Unknown date" not in strict_titles and "Invalid date" not in strict_titles
+    assert strict.filters["report"]["date_unknown_dropped"] >= 2
 
     pdf = engine.search("news", filters=SearchFilters.build(file_type="pdf"),
                         options=SearchOptions(reformulate=False, cache="bypass"))

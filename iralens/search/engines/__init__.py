@@ -23,6 +23,7 @@ from .paid_backup import PaidSearchBackupBackend
 from .searxng import SearxngBackend
 from .stackexchange import StackExchangeBackend
 from .wikipedia import WikipediaBackend
+from ..local_index import LocalIndexBackend
 
 #: Legacy names from the IraLens `search(backend=...)` API map to chains.
 LEGACY_ALIASES: Dict[str, tuple] = {
@@ -43,7 +44,7 @@ def build_backends() -> Dict[str, SearchBackend]:
                 CrossrefBackend(), ArxivBackend(), StackExchangeBackend(),
                 GitHubSearchBackend(), GdeltBackend(),
                 BingNewsBackend(), GoogleNewsBackend(),
-                PublisherFeedsBackend(), SitemapsBackend())
+                PublisherFeedsBackend(), SitemapsBackend(), LocalIndexBackend())
     merged: Dict[str, SearchBackend] = {b.name: b for b in backends}
     # Provider-mesh lanes (M1): free-tier APIs (optional keys), keyless
     # independent indexes, and the Common Crawl URL index. They join a chain

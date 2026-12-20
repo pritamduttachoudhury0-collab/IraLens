@@ -13,6 +13,7 @@ requests. It is shared through `IraLens`. Concurrency is capped by
 from __future__ import annotations
 
 import time
+from datetime import date
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 from typing import Any, Dict, List, Optional, Sequence
@@ -32,7 +33,8 @@ from .engines.base import SearchBackend
 from .fallback import run_chain
 from .intent import classify_query, intent_multiplier, specialist_search_engines
 from .news import detect_news_intent, source_quality
-from .querytext import parse_site_scopes, sanitize_query, term_set
+from .querytext import sanitize_query, term_set
+from .queryplan import compile_query, violates_exclusions
 from .ranking import (
     authority, combine, freshness, relevance, relevance_gate, today_utc,
 )
@@ -225,6 +227,11 @@ class SearchEngine:
         """
         explicit = bool(requested)
         names = list(requested) or list(self.settings.search_engines)
+        # The local metadata index is an opt-in-by-availability supplementary
+        # lane, placed last so fresh public providers retain priority. Explicit
+        # engine selections remain exact and never gain an implicit backend.
+        if not explicit and "local-index" in self.backends and "local-index" not in names:
+            names.append("local-index")
         if not explicit and self.settings.searxng_instances and "searxng" not in names:
             # A private metasearch instance joins the free-source chain only
             # when the operator explicitly configured one.
@@ -362,17 +369,11 @@ class SearchEngine:
     def _run(self, question: str, filters: SearchFilters, options: SearchOptions,
              chain: List[str], context: Any,
              readiness: Optional[Dict[str, Any]] = None, deadline: Optional[float] = None) -> SearchResponse:
-        # A `site:` operator in the query is an explicit scope. It becomes a
-        # structured filter (so engines that can scope natively do) *and* it
-        # is enforced on the results (so engines that cannot, like Wikipedia,
-        # do not leak off-scope hits).
-        scope_scopes, _cleaned = parse_site_scopes(question)
-        # The scope keeps its path: "site:github.com/scipy/scipy" is a
-        # repository, not a website. The domain filter stays host-level,
-        # because that is what a domain filter means.
-        scope_domains = [scope.split("/", 1)[0] for scope in scope_scopes]
-        if scope_domains and not filters.include_domains:
-            filters = replace(filters, include_domains=tuple(scope_domains))
+        original_question = question
+        query_plan = compile_query(question, filters)
+        question = query_plan.ranking_query
+        filters = query_plan.filters
+        scope_scopes = query_plan.site_scopes
 
         # A news question that names an explicit time window ("today", "last
         # 24 hours", "last seven days") gets a real recency constraint. It is
@@ -395,7 +396,7 @@ class SearchEngine:
         mesh_active = False
         if self.settings.search_mesh_enabled:
             chain, mesh_shape, mesh_active = self._route_mesh(
-                chain, question, filters, readiness)
+                chain, query_plan.provider_query, filters, readiness)
 
         # Intent-matched public APIs complement the general engines on their
         # own domains (scholarship, code repositories, and software questions).
@@ -403,7 +404,7 @@ class SearchEngine:
         chain = list(chain)
         readiness = dict(readiness or {})
         if self.settings.search_specialist_engines and not options.engines:
-            routed = specialist_search_engines(question)
+            routed = specialist_search_engines(query_plan.provider_query)
             for name in reversed(routed):
                 backend = self.backends.get(name)
                 if backend is None:
@@ -429,10 +430,15 @@ class SearchEngine:
                     chain.insert(0, name)
 
         if options.reformulate:
-            queries = _reformulate(question, self.settings.reformulate_max_queries,
+            queries = _reformulate(query_plan.provider_query, self.settings.reformulate_max_queries,
                                    self.synonyms if self.synonyms is not None else _default_synonyms())
         else:
-            queries = [{"text": question, "strategy": "original"}]
+            queries = [{"text": query_plan.provider_query, "strategy": "original"}]
+        if query_plan.excluded_terms:
+            queries = [
+                {**item, "text": query_plan.preserve_exclusions(item["text"])}
+                for item in queries
+            ]
 
         # A configured paid backup is deferred until all keyless query forms
         # have had a chance to answer. That prevents a multi-form search from
@@ -451,6 +457,32 @@ class SearchEngine:
         used_queries: List[Dict[str, str]] = []
         unique_urls = set()
 
+        def _quality_sufficient(hits: List[SearchHit], _succeeded: List[str]) -> bool:
+            """Whether this query form has enough useful candidates to stop.
+
+            Provider success is transport health, not search quality. Keep
+            looking when the candidate pool is too small or only partially
+            covers the original subject. Hard filters are applied before this
+            check, so out-of-scope candidates cannot satisfy the stop rule.
+            """
+            candidates = _filtered_preview(hits)
+            if not candidates:
+                return False
+            unique = {
+                canonical_url(hit.url) or hit.url
+                for hit in candidates
+                if hit.url
+            }
+            # Two distinct usable URLs are the conservative bootstrap depth:
+            # enough to avoid a one-hit false stop while preserving the
+            # existing bounded provider-chain latency. Tune this on the
+            # failure ledger rather than assuming every query needs five.
+            needed = min(2, max(1, options.max_results))
+            if len(unique) < needed:
+                return False
+            coverage = assess_coverage(question, candidates)
+            return coverage.get("status") in ("good", "unknown")
+
         def _one(q: Dict[str, str]):
             return run_chain(
                 q["text"], filters, options.max_results, search_chain, self.backends, context,
@@ -458,6 +490,7 @@ class SearchEngine:
                 breaker=self.breaker, site_gate=self.site_gate,
                 offset=options.offset, pacer=self.pacer,
                 provider_retries=self.settings.search_provider_retries, deadline=deadline,
+                stop_when=_quality_sufficient,
             )
 
         def _append(q: Dict[str, str], chain_result: Any) -> None:
@@ -473,6 +506,7 @@ class SearchEngine:
         def _filtered_preview(hits: List[SearchHit]) -> List[SearchHit]:
             public, _rejected = self._public_only([replace(hit) for hit in hits])
             kept, _report = self._post_filter(public, filters, scope_scopes)
+            kept = [hit for hit in kept if not violates_exclusions(hit, query_plan)]
             if options.exclude_urls:
                 excluded = {canonical_url(str(url)) or str(url) for url in options.exclude_urls}
                 kept = [hit for hit in kept
@@ -538,9 +572,9 @@ class SearchEngine:
         if (defer_paid and not paid_attempted
                 and (redundancy_shortfall or needs_quality_fallback)):
             trigger = "low_coverage" if needs_quality_fallback else "keyless_chain_exhausted"
-            paid_form = {"text": question, "strategy": "paid_fallback_" + trigger}
+            paid_form = {"text": query_plan.provider_query, "strategy": "paid_fallback_" + trigger}
             paid_result = run_chain(
-                question, filters, options.max_results, ["paid-backup"], self.backends,
+                query_plan.provider_query, filters, options.max_results, ["paid-backup"], self.backends,
                 context, min_engines=1, policy=self.policy, breaker=self.breaker,
                 site_gate=self.site_gate, offset=options.offset, pacer=self.pacer,
                 provider_retries=self.settings.search_provider_retries, deadline=deadline,
@@ -553,7 +587,26 @@ class SearchEngine:
             paid_fallback["trigger"] = "low_coverage_not_enabled"
 
         public_hits, rejected = self._public_only(all_hits)
+        # Best-effort ingestion of public SERP metadata. Never persist queries
+        # or page bodies, and never make the normal result path depend on the
+        # optional local index (including missing FTS5, disk-full, or lock
+        # errors). The index itself rejects local-index hits and non-public
+        # URLs; ingestion is deliberately after URL security normalization.
+        local_backend = self.backends.get("local-index")
+        if local_backend is not None:
+            try:
+                available, _reason = local_backend.availability()
+                if available:
+                    local_backend.index.add_hits(public_hits)
+            except Exception:
+                pass
         filtered, filter_report = self._post_filter(public_hits, filters, scope_scopes)
+        before_exclusions = len(filtered)
+        filtered = [hit for hit in filtered if not violates_exclusions(hit, query_plan)]
+        excluded_by_term = before_exclusions - len(filtered)
+        if excluded_by_term:
+            filter_report["query_excluded_terms_dropped"] = excluded_by_term
+            filter_report.setdefault("applied_post", []).append("query_excluded_terms")
 
         # Cross-query de-duplication: the caller supplies the URLs it has
         # already collected, and they are dropped here. Dedup inside one
@@ -695,10 +748,10 @@ class SearchEngine:
         trend_signals: List[Dict[str, Any]] = []
         if news_intent.is_news and self.settings.news_events_enabled and results:
             from .events import build_timeline, detect_trends
-            timeline = build_timeline(question, results)
+            timeline = build_timeline(original_question, results)
             events_diag = timeline.to_dict()
             trend_signals = [signal.to_dict() for signal in detect_trends(
-                question, results, window_days=max(1, self.settings.news_trend_window_days))]
+                original_question, results, window_days=max(1, self.settings.news_trend_window_days))]
             if timeline.story_count and timeline.story_count < len(results):
                 noun = "story" if timeline.story_count == 1 else "stories"
                 summary += (f"; {len(results)} results grouped into "
@@ -710,14 +763,28 @@ class SearchEngine:
         if mesh_active and mesh_shape is not None:
             provider_diagnostics = self._mesh_account(outcomes, mesh_shape)
 
+        verification_counts: Dict[str, Dict[str, int]] = {}
+        for result in results:
+            report = query_plan.verify_result(result)
+            for constraint, evidence in report["constraints"].items():
+                bucket = verification_counts.setdefault(
+                    constraint, {"PASS": 0, "FAIL": 0, "UNKNOWN": 0})
+                bucket[evidence["status"]] = bucket.get(evidence["status"], 0) + 1
+        query_plan_report = query_plan.to_dict()
+        query_plan_report["verification"] = {
+            "result_count": len(results),
+            "constraints": verification_counts,
+        }
+
         return SearchResponse(
-            query=question,
+            query=original_question,
             results=results,
             shortfall_reason=shortfall,
             queries=used_queries,
             outcomes=outcomes,
             fallbacks=fallbacks,
-            filters={"requested": filters.to_dict(), "report": filter_report},
+            filters={"requested": filters.to_dict(), "report": filter_report,
+                     "query_plan": query_plan_report},
             cache={},
             dedup_log=dedup_log,
             no_results_reason=reason,
@@ -795,9 +862,20 @@ class SearchEngine:
                     report["date_unknown_kept"] += 1
                 else:
                     day = hit.published_at[:10]
-                    if (f.date_from and day < f.date_from) or (f.date_to and day > f.date_to):
-                        report["dropped"] += 1
-                        continue
+                    try:
+                        date.fromisoformat(day)
+                    except ValueError:
+                        if f.exclude_unknown_dates:
+                            report["dropped"] += 1
+                            report["date_unknown_dropped"] = report.get("date_unknown_dropped", 0) + 1
+                            continue
+                        report["date_unknown_kept"] += 1
+                        report["date_invalid_kept"] = report.get("date_invalid_kept", 0) + 1
+                    else:
+                        if ((f.date_from and day < f.date_from)
+                                or (f.date_to and day > f.date_to)):
+                            report["dropped"] += 1
+                            continue
             kept.append(hit)
         return kept, report
 

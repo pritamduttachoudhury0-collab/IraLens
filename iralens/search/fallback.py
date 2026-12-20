@@ -2,8 +2,10 @@
 """Engine fallback chain.
 
 For one query, engines are tried in order until `min_engines` of them return
-results (for cross-engine agreement) or the chain runs out. Each failed or
-empty engine is recorded with a classified reason and a `fallbacks` entry, so
+results and the optional quality predicate says the candidate pool is useful,
+or the chain runs out. Without a predicate the legacy minimum-results rule
+applies. Each failed or empty engine is recorded with a classified reason and
+a `fallbacks` entry, so
 the caller can tell "engine blocked" apart from "query has no results".
 
 Retries apply only to transient failures. Captcha and rate-limit signals are
@@ -183,10 +185,19 @@ def run_chain(
     pacer: Optional[ProviderPacer] = None,
     provider_retries: Optional[Dict[str, int]] = None,
     deadline: Optional[float] = None,
+    stop_when: Optional[Callable[[List[SearchHit], List[str]], bool]] = None,
 ) -> ChainResult:
     result = ChainResult()
     pending = list(chain)
-    while pending and len(result.succeeded) < max(1, min_engines):
+    minimum = max(1, min_engines)
+    while pending:
+        # Preserve the legacy minimum-provider behavior for callers that do
+        # not supply a quality predicate. SearchEngine supplies one so a
+        # syntactically successful but irrelevant SERP does not terminate the
+        # fallback chain.
+        if len(result.succeeded) >= minimum:
+            if stop_when is None or stop_when(result.hits, result.succeeded):
+                break
         name = pending.pop(0)
         backend = backends[name]
         if deadline is not None and time.monotonic() >= deadline:

@@ -74,6 +74,22 @@ The configured general chain is `bing -> mwmbl -> brave-web -> marginalia -> duc
   optional **paid-backup** (Brave, Serper, or Tavily) is appended only when
   both its provider and key are configured. No third-party public SearXNG
   host is queried by default.
+- When SQLite FTS5 is available, **local-index** is appended as a last-resort
+  candidate lane (explicit `options.engines` selections remain exact). It
+  stores up to 10,000 public-result metadata records in
+  `~/.iralens/state/search-index.sqlite3`: URL, title, snippet, source names,
+  and reported dates. It does not store queries or fetched page bodies. The
+  corpus may be stale and is not a substitute for live sources. Indexing is
+  best-effort; if FTS5 or a write is unavailable, ordinary search continues.
+  Select `local-index` explicitly to query it directly.
+
+Within each query form, IraLens first requires the configured minimum number
+of result-producing providers, then checks the filtered candidate pool before
+stopping. A provider returning hits is not by itself enough: the initial
+quality gate requires at least two distinct URLs and good (or unassessable)
+subject coverage; weak/partial coverage continues down the provider chain.
+This two-result threshold is a conservative bootstrap, not a calibrated
+quality guarantee, and remains bounded by the shared provider deadline.
 
 Query reformulation is **adaptive** by default: IraLens sends the full query
 first, then tries the next focus/jurisdiction/sub-question form only if the
@@ -195,6 +211,24 @@ a readable label, not a publisher-authored headline.
 | `news` | News diagnostics: `is_news`, `is_archive`, the detected window and its evidence, `with_publication_date`, `pages_read`, `dates_corroborated`, `topic_matched`, `high_confidence_dates`. Empty for non-news queries. |
 | `events` | Story-level view: `clusters[]` (member `urls`, distinct `sources`, `first_report`, `latest_update`, `primary_url`), plus `story_count`, `source_count`, `dated_story_count` and a `note` explaining any exclusion. Publication dates only. Empty for non-news queries. |
 | `trends[]` | Coverage signals: `topic`, `score`, `window`, `source_count`, `story_count`, `evidence[]` (the counts behind the score), `representative_urls`. A visible heuristic — not an official trending list, not a probability, not comparable across queries. |
+
+## Query operators and verification
+
+The query compiler turns unquoted `site:`, `filetype:`, `after:YYYY-MM-DD`,
+and `before:YYYY-MM-DD` operators into structured filters before provider
+routing. Date bounds are inclusive, matching the structured `date_from` /
+`date_to` API. A conflicting operator and structured filter is rejected rather
+than silently choosing one. Quoted phrases and `-excluded` terms are retained
+through reformulation; results visibly containing a negative term are removed.
+
+Search responses include `filters.query_plan.verification`, with PASS / FAIL /
+UNKNOWN counts per explicit constraint. UNKNOWN is intentional: snippets do
+not establish that a phrase is absent from the full page, an undated result
+cannot prove a date constraint, and an absent negative term in a snippet does
+not prove it is absent from the document. `filetype:` is checked against the
+URL suffix at search time; the MIME type or file signature is not fetched by
+search, and the evidence states that limitation. Use the read path when the
+actual document type or full-text phrase must be verified.
 
 ## Filter support by engine
 
