@@ -71,7 +71,8 @@ jobs:
       - name: Live benchmark (search + redundancy + honesty)
         run: |
           set -o pipefail
-          python benchmarks/run_benchmark.py --search --redundancy --honesty \
+          # This scheduled canary explicitly opts into real network/browser tests.
+          IRALENS_TEST_ALLOW_LIVE=1 python benchmarks/run_benchmark.py --search --redundancy --honesty \
             --with-tests --no-benchmarks-md --network home 2>&1 | tee nightly-output.txt
 
       - name: Surface gate numbers as annotations

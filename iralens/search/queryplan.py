@@ -95,17 +95,31 @@ class QueryPlan:
     intent: str = "general"
 
     def preserve_exclusions(self, query: str) -> str:
-        """Reattach negative terms if a deterministic rewriter dropped them."""
+        """Reattach negative terms without editing any exact-phrase span."""
         cleaned, _found = _remove_negative_terms(query)
         for term in self.excluded_terms:
-            cleaned = re.sub(
-                rf"(?<!\w){re.escape(term)}(?!\w)", " ", cleaned,
-                flags=re.IGNORECASE,
-            )
+            pattern = re.compile(rf"(?<!\w){re.escape(term)}(?!\w)", re.IGNORECASE)
+            chunks: List[str] = []
+            cursor = 0
+            for match in _QUOTED_SPAN.finditer(cleaned):
+                chunks.append(pattern.sub(" ", cleaned[cursor:match.start()]))
+                chunks.append(match.group(0))
+                cursor = match.end()
+            chunks.append(pattern.sub(" ", cleaned[cursor:]))
+            cleaned = "".join(chunks)
         cleaned = " ".join(cleaned.split())
         operators = [f'-"{term}"' if " " in term else f"-{term}"
                      for term in self.excluded_terms]
         return " ".join(part for part in (cleaned, *operators) if part).strip()
+
+    def preserve_phrases(self, query: str) -> str:
+        """Ensure every user-quoted phrase remains exact in every query form."""
+        present = {" ".join(phrase.split()).casefold() for phrase in quoted_phrases(query)}
+        missing = [phrase for phrase in self.exact_phrases
+                   if " ".join(phrase.split()).casefold() not in present]
+        if missing:
+            query = " ".join((query, *(f'"{phrase}"' for phrase in missing))).strip()
+        return query
 
     def to_dict(self) -> Dict[str, Any]:
         return {

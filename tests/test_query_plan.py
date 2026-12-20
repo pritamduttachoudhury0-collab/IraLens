@@ -4,6 +4,8 @@ from __future__ import annotations
 import pytest
 
 from iralens.search.queryplan import compile_query, violates_exclusions
+from iralens.search.reformulate import reformulate
+from iralens.search.querytext import quoted_phrases
 from iralens.search.schema import FilterError, SearchFilters
 
 
@@ -81,3 +83,15 @@ def test_path_scope_checks_segment_boundaries():
     assert plan.verify_result({"url": "https://example.org/docs/api"})["status"] == "PASS"
     assert plan.verify_result({"url": "https://example.org/docs-old/api"})["status"] == "FAIL"
     assert plan.verify_result({"url": "https://example.org.attacker.invalid/docs"})["status"] == "FAIL"
+
+
+def test_all_reformulation_strategies_retain_original_exact_phrases():
+    query = '"cheap car" cheap repair and "annual report" -legacy'
+    variants = reformulate(query, max_queries=10)
+    assert len(variants) > 1
+    expected = {"cheap car", "annual report"}
+    for variant in variants:
+        assert expected <= {phrase.casefold() for phrase in quoted_phrases(variant["text"])}
+    synonym = next((variant for variant in variants if variant["strategy"] == "synonym"), None)
+    if synonym:
+        assert '"cheap car"' in synonym["text"]

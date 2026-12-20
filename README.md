@@ -307,7 +307,7 @@ endpoints to work around it.
 
 ```bash
 pip install -e ".[dev]"
-python -m pytest -q            # offline suite; live tests auto-skip without egress
+python -m pytest -q            # offline by default; live tests require explicit opt-in
 ruff check --select E9,F,B .   # lint gate
 mypy iralens                   # type gate
 ```
@@ -321,8 +321,11 @@ which:
 |---|---|---|
 | Offline / deterministic | always | `test_extraction_main_content.py`, `test_launcher_immutability.py`, `test_executable_discovery.py`, `test_health_reporting.py`, `test_docs_runtime_agreement.py`, `test_search_date_provenance.py`, `test_content_guard.py`, `test_extract.py`, `test_search_*.py` |
 | Local-fixture integration | when the bundled V8 engine can start (no network) | `test_browser_engine_integration.py`, `test_pdf_and_js_fallback.py` |
-| Live / requires egress | auto-skipped without network; enabled by `--live` or by reachable providers | `test_integration_live.py` |
+| Live / requires egress | disabled by default; requires `IRALENS_TEST_ALLOW_LIVE=1` and reachable providers | `test_integration_live.py` |
 
+Ordinary pytest startup makes no public-network probe. Only set
+`IRALENS_TEST_ALLOW_LIVE=1` when you explicitly intend to run the real network
+and browser integration tests; a scheduled provider canary opts in explicitly.
 A skipped live test is reported as skipped, never as a pass. Fixtures live in
 `tests/fixtures/` and are checked in, so extraction behaviour is pinned to
 byte-stable inputs rather than to whatever a provider serves today.

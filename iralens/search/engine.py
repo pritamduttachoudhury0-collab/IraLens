@@ -51,7 +51,7 @@ from .urls import (canonical_url, domain_matches, domain_of, is_test_host,
 #: never silently dropped — but they must not outrank clean content.
 _FLAGGED_RELEVANCE_FACTOR = 0.5
 
-_CACHE_NS = "search.v2"
+_CACHE_NS = "search.v3"
 
 
 def _budget_diagnostics(seconds: float, started: float, outcomes: List[Any]) -> Dict[str, Any]:
@@ -319,6 +319,11 @@ class SearchEngine:
             language=filters.language or "",
         )
         chain = list(chain)
+        # Keep historical metadata retrieval behind every fresh or keyed
+        # provider, regardless of mesh scoring and newly injected lanes.
+        local_tail = [name for name in chain if name == "local-index"]
+        if local_tail:
+            chain = [name for name in chain if name != "local-index"]
 
         def _add(name: str) -> None:
             if name in chain or name not in self.backends:
@@ -342,8 +347,8 @@ class SearchEngine:
                                        "brave-web", "google-web", "marginalia",
                                        "mwmbl", "stract", "common-crawl"))
         if not mesh_active:
-            return chain, shape, False
-        return router.order(chain, shape), shape, True
+            return chain + local_tail, shape, False
+        return router.order(chain, shape) + local_tail, shape, True
 
     def _mesh_account(self, outcomes: List[Any], shape: Any) -> Dict[str, Any]:
         """Spend quota for attempted lanes and record shape success.
@@ -434,11 +439,15 @@ class SearchEngine:
                                    self.synonyms if self.synonyms is not None else _default_synonyms())
         else:
             queries = [{"text": query_plan.provider_query, "strategy": "original"}]
-        if query_plan.excluded_terms:
-            queries = [
-                {**item, "text": query_plan.preserve_exclusions(item["text"])}
-                for item in queries
-            ]
+        if query_plan.excluded_terms or query_plan.exact_phrases:
+            preserved_queries = []
+            for item in queries:
+                text = item["text"]
+                if query_plan.excluded_terms:
+                    text = query_plan.preserve_exclusions(text)
+                text = query_plan.preserve_phrases(text)
+                preserved_queries.append({**item, "text": text})
+            queries = preserved_queries
 
         # A configured paid backup is deferred until all keyless query forms
         # have had a chance to answer. That prevents a multi-form search from
@@ -481,7 +490,10 @@ class SearchEngine:
             if len(unique) < needed:
                 return False
             coverage = assess_coverage(question, candidates)
-            return coverage.get("status") in ("good", "unknown")
+            # UNKNOWN means the query has no distinctive terms with which to
+            # judge relevance. Do not treat absence of evidence as sufficient;
+            # let the next provider try before stopping this query form.
+            return coverage.get("status") == "good"
 
         def _one(q: Dict[str, str]):
             return run_chain(
@@ -764,8 +776,12 @@ class SearchEngine:
             provider_diagnostics = self._mesh_account(outcomes, mesh_shape)
 
         verification_counts: Dict[str, Dict[str, int]] = {}
-        for result in results:
+        per_result_verification: List[Dict[str, Any]] = []
+        for rank, result in enumerate(results, start=1):
             report = query_plan.verify_result(result)
+            per_result_verification.append({
+                "rank": rank, "url": result.url, **report,
+            })
             for constraint, evidence in report["constraints"].items():
                 bucket = verification_counts.setdefault(
                     constraint, {"PASS": 0, "FAIL": 0, "UNKNOWN": 0})
@@ -774,6 +790,7 @@ class SearchEngine:
         query_plan_report["verification"] = {
             "result_count": len(results),
             "constraints": verification_counts,
+            "results": per_result_verification,
         }
 
         return SearchResponse(

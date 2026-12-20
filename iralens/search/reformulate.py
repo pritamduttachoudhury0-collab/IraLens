@@ -15,6 +15,49 @@ from typing import Dict, List, Mapping
 from .queryfocus import match_request_phrase
 from .querytext import parse_site_scopes, quoted_phrases, tokenize
 
+_QUOTED_SPAN = re.compile(r'"[^"\n]*"|\u201c[^\u201d\n]*\u201d')
+
+
+def _split_unquoted(text: str, splitter: re.Pattern) -> List[str]:
+    """Split query operators only outside exact-phrase spans."""
+    pieces: List[str] = []
+    cursor = 0
+    for match in _QUOTED_SPAN.finditer(text):
+        pieces.extend(splitter.split(text[cursor:match.start()]))
+        pieces.append(match.group(0))
+        cursor = match.end()
+    pieces.extend(splitter.split(text[cursor:]))
+    return pieces
+
+
+def _sub_first_unquoted(text: str, pattern: re.Pattern, replacement: str) -> tuple[str, bool]:
+    """Replace one synonym match without rewriting quoted exact phrases."""
+    pieces: List[str] = []
+    cursor = 0
+    replaced = False
+    for match in _QUOTED_SPAN.finditer(text):
+        segment = text[cursor:match.start()]
+        if not replaced:
+            segment, count = pattern.subn(lambda _m: replacement, segment, count=1)
+            replaced = bool(count)
+        pieces.extend((segment, match.group(0)))
+        cursor = match.end()
+    segment = text[cursor:]
+    if not replaced:
+        segment, count = pattern.subn(lambda _m: replacement, segment, count=1)
+        replaced = bool(count)
+    pieces.append(segment)
+    return "".join(pieces), replaced
+
+
+def _ensure_exact_phrases(text: str, phrases: List[str]) -> str:
+    """Reattach any original exact phrase omitted by a derived query form."""
+    present = {" ".join(phrase.split()).casefold() for phrase in quoted_phrases(text)}
+    missing = [phrase for phrase in phrases
+               if " ".join(phrase.split()).casefold() not in present]
+    return " ".join((text, *(f'"{phrase}"' for phrase in missing))).strip()
+
+
 STOPWORDS = frozenset("""
 a an and are as at be been but by can could did do does for from had has have
 how i in into is it its of on or should so than that the their them there these
@@ -133,7 +176,8 @@ def reformulate(
         candidates.append({"text": f"{question} site:{intent.jurisdiction_domains[0]}",
                            "strategy": "jurisdiction"})
 
-    parts = [p.strip(" ?.;:") for p in re.split(r"\?|;| and | vs\.? | versus ", question)]
+    split_pattern = re.compile(r"\?|;| and | vs\.? | versus ")
+    parts = [p.strip(" ?.;:") for p in _split_unquoted(question, split_pattern)]
     subs = [p for p in parts if len(p.split()) >= 3]
     if len(subs) > 1:
         # A `site:` scope is a constraint on the whole question: every
@@ -146,11 +190,19 @@ def reformulate(
 
     swapped = question
     for term, alts in synonyms.items():
-        if re.search(rf"\b{re.escape(term)}\b", swapped, re.IGNORECASE) and alts:
-            swapped = re.sub(rf"\b{re.escape(term)}\b", alts[0], swapped, count=1, flags=re.IGNORECASE)
+        if not alts:
+            continue
+        pattern = re.compile(rf"\b{re.escape(term)}\b", re.IGNORECASE)
+        swapped, did_replace = _sub_first_unquoted(swapped, pattern, alts[0])
+        if did_replace:
             break
     if swapped != question:
         candidates.append({"text": swapped, "strategy": "synonym"})
+
+    exact_phrases = quoted_phrases(question)
+    if exact_phrases:
+        for candidate in candidates:
+            candidate["text"] = _ensure_exact_phrases(candidate["text"], exact_phrases)
 
     # The request-bearing query should be followed by the variants with the
     # strongest retrieval intent. In particular, an official/jurisdiction

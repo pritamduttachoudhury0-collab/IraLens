@@ -311,8 +311,7 @@ class LocalIndexBackend(SearchBackend):
     paginated = True
     handled = {
         "date_from": POST, "date_to": POST, "include_domains": POST,
-        "exclude_domains": POST, "file_type": POST, "language": POST,
-        "region": POST,
+        "exclude_domains": POST, "file_type": POST,
     }
 
     def __init__(self, *, index: Optional[SQLiteSearchIndex] = None,

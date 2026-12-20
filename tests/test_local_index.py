@@ -10,7 +10,7 @@ from iralens.errors import SourceUnavailableError
 from iralens.reliability import ConcurrencyGate
 from iralens.search import SearchEngine
 from iralens.search.engines import build_backends
-from iralens.search.engines.base import SearchBackend
+from iralens.search.engines.base import SearchBackend, UNSUPPORTED
 from iralens.search.local_index import (
     LocalIndexBackend,
     SQLiteSearchIndex,
@@ -125,8 +125,11 @@ def test_local_backend_uses_post_filters_and_offset(tmp_path):
         hit("https://b.example.org/two", "Solar two"),
     ])
     backend = LocalIndexBackend(index=index)
-    filters = SearchFilters.build(include_domains=["example.org"])
-    assert backend.filter_modes(filters)["include_domains"] == "post_filtered"
+    filters = SearchFilters.build(include_domains=["example.org"], language="en", region="us-en")
+    modes = backend.filter_modes(filters)
+    assert modes["include_domains"] == "post_filtered"
+    assert modes["language"] == UNSUPPORTED
+    assert modes["region"] == UNSUPPORTED
     page = backend.search("solar", filters, 1, None, offset=1)
     assert len(page) == 1
     assert page[0].url.startswith("https://")

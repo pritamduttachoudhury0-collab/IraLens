@@ -40,12 +40,19 @@ git diff --check
 .venv/bin/ruff check \
   benchmarks/run_benchmark.py benchmarks/analyze_failures.py \
   iralens/search/local_index.py iralens/search/queryplan.py \
+  iralens/search/reformulate.py \
   iralens/search/engine.py iralens/search/fallback.py \
   iralens/search/engines/__init__.py \
-  tests/test_benchmark_contributions.py tests/test_local_index.py \
+  tests/conftest.py tests/test_benchmark_contributions.py \
+  tests/test_live_test_opt_in.py tests/test_local_index.py \
   tests/test_query_plan.py tests/test_search_engine.py \
   --select E9,F,B
 ```
+
+Ordinary pytest is network-isolated by default: it must not probe public URLs
+or enable real network/browser tests just because egress happens to work. Do
+not set `IRALENS_TEST_ALLOW_LIVE` during this verification. The opt-in behavior
+is pinned by `tests/test_live_test_opt_in.py`.
 
 Confirm FTS5 support in the active Python runtime without touching a user's index:
 

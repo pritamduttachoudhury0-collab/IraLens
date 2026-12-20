@@ -118,8 +118,33 @@ def test_query_operators_compile_into_filters_and_keep_original_query(tmp_path):
     assert response.filters["requested"]["date_from"] == "2023-01-01"
     assert response.filters["requested"]["date_to"] == "2024-01-01"
     assert response.filters["query_plan"]["site_scopes"] == ["docs.python.org/3"]
-    assert response.filters["query_plan"]["verification"]["constraints"]["site"]["PASS"] == 2
+    verification = response.filters["query_plan"]["verification"]
+    assert verification["constraints"]["site"]["PASS"] == 2
+    assert len(verification["results"]) == 2
+    assert verification["results"][0]["url"] == response.results[0].url
+    assert verification["results"][0]["constraints"]["phrase:task groups"] == {
+        "status": "PASS", "evidence": "title/snippet only; full document not fetched",
+    }
+    assert verification["results"][0]["constraints"]["exclude:legacy"]["status"] == "UNKNOWN"
     assert response.no_results_reason == "none"
+
+
+def test_engine_preserves_exact_phrases_and_exclusions_in_every_query_variant(tmp_path):
+    backend = FakeBackend("bing", hits=[])
+    engine = make_engine(
+        tmp_path, [backend], search_engines=("bing",), search_min_engines=1,
+        search_mesh_enabled=False, search_adaptive_queries=True,
+        reformulate_max_queries=10,
+    )
+    query = '"cheap car" cheap repair and "annual report" -legacy'
+
+    engine.search(query, options=SearchOptions(reformulate=True, cache="bypass"))
+
+    assert len(backend.calls) > 1
+    for sent in backend.calls:
+        assert '"cheap car"' in sent
+        assert '"annual report"' in sent
+        assert "-legacy" in sent
 
 
 def test_quality_stopping_continues_after_two_irrelevant_successful_providers(tmp_path):
@@ -139,6 +164,49 @@ def test_quality_stopping_continues_after_two_irrelevant_successful_providers(tm
     assert a.calls and b.calls and c.calls
     assert response.coverage["status"] == "good"
     assert any("rongorongo" in result.title.lower() for result in response.results)
+
+
+def test_unknown_coverage_does_not_stop_before_next_provider(tmp_path):
+    first = FakeBackend("bing", hits=[
+        ("A generic result", "https://first.example.org/one"),
+        ("Another generic result", "https://first.example.org/two"),
+    ])
+    second = FakeBackend("duckduckgo", hits=[
+        ("A result from the next lane", "https://second.example.org/one"),
+    ])
+    engine = make_engine(tmp_path, [first, second],
+                         search_engines=("bing", "duckduckgo"),
+                         search_min_engines=1, search_mesh_enabled=False)
+
+    response = engine.search("the and of", options=SearchOptions(
+        max_results=2, reformulate=False, cache="bypass"))
+
+    assert response.coverage["status"] == "unknown"
+    assert first.calls and second.calls
+
+
+def test_mesh_router_keeps_local_index_after_keyed_lane(tmp_path):
+    from iralens.search.providers import QuotaTracker
+
+    local = FakeBackend("local-index", hits=[])
+    bing = FakeBackend("bing", hits=[])
+    brave = FakeBackend("brave", hits=[])
+    engine = SearchEngine(
+        Settings(search_engines=("bing",), search_min_engines=1,
+                 search_mesh_enabled=True, brave_api_key="verification-only",
+                 retry_base_delay_seconds=0, retry_max_delay_seconds=0),
+        backends={b.name: b for b in (bing, local, brave)},
+        cache=ResponseCache(tmp_path / "cache"),
+        gate=ConcurrencyGate(2, 1.0),
+        quota=QuotaTracker(tmp_path / "quota.json"),
+    )
+
+    chain, _shape, active = engine._route_mesh(
+        ["bing", "local-index"], "solar research", SearchFilters(), {})
+
+    assert active is True
+    assert "brave" in chain
+    assert chain[-1] == "local-index"
 
 
 def test_quality_stopping_ends_after_sufficient_results(tmp_path):
