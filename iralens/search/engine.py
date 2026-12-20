@@ -608,8 +608,10 @@ class SearchEngine:
         if local_backend is not None:
             try:
                 available, _reason = local_backend.availability()
-                if available:
-                    local_backend.index.add_hits(public_hits)
+                index = getattr(local_backend, "index", None)
+                add_hits = getattr(index, "add_hits", None)
+                if available and callable(add_hits):
+                    add_hits(public_hits)
             except Exception:
                 pass
         filtered, filter_report = self._post_filter(public_hits, filters, scope_scopes)
