@@ -13,13 +13,58 @@ on:
   schedule:
     - cron: "17 3 * * *"
   workflow_dispatch:
+    inputs:
+      long_form_probe:
+        description: "Run only the two-question long-form search probe"
+        type: boolean
+        required: false
+        default: false
+      query_1:
+        description: "First long-form search question"
+        type: string
+        required: false
+        default: "Why does my sourdough starter smell like alcohol, and what should I do to fix it?"
+      query_2:
+        description: "Second long-form search question"
+        type: string
+        required: false
+        default: "Python asyncio TaskGroup in Python 3.11 raises ExceptionGroup on cancellation: what causes it, and how should I handle it?"
   # Pre-merge lever: labeling the PR runs the canary from the PR branch
   # (schedule/dispatch only register once the workflow is on main).
   pull_request:
     types: [labeled]
 
 jobs:
+  long-form-probe:
+    if: ${{ inputs.long_form_probe }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install IraLens
+        run: |
+          python -m pip install --upgrade pip
+          pip install -e .
+      - name: Run two uncached long-form searches
+        env:
+          QUERY_1: ${{ inputs.query_1 }}
+          QUERY_2: ${{ inputs.query_2 }}
+        run: |
+          python scripts/long_form_probe.py --query "$QUERY_1" --query "$QUERY_2" --output "$RUNNER_TEMP/long-form-search.json"
+      - name: Upload search evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: long-form-search-${{ github.run_id }}
+          path: ${{ runner.temp }}/long-form-search.json
+          if-no-files-found: warn
+          retention-days: 30
+
   capture:
+    if: ${{ !inputs.long_form_probe }}
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -55,6 +100,7 @@ jobs:
           fi
 
   canary:
+    if: ${{ !inputs.long_form_probe }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
