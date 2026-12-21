@@ -201,7 +201,7 @@ a readable label, not a publisher-authored headline.
 | `engine_readiness` | Whether a lane is configured, supports pagination, and its circuit health (`closed`, `open`, `half_open`). |
 | `provider_contributions` | Per lane: physical attempts, raw hits, final returned/shared/exclusive results, and known index family. A skipped circuit is not an attempt. |
 | `paid_fallback` | Whether a configured paid backup was attempted, why, and the coverage of the free-only result set before that call. `attempted=false` does not by itself mean the free results answered the query; inspect `coverage` too. |
-| `coverage` | Token-boundary-aware subject coverage (`good` / `partial` / `low` / `unknown`); a non-empty result is not necessarily answer-bearing. |
+| `coverage` | Token-boundary-aware subject coverage (`good` / `partial` / `low` / `unknown`); a non-empty result is not necessarily answer-bearing. Explicit advice requests such as “what should I do to fix it?” also report `requested_action` (`matched` / `missing`) and cannot be called `good` when the result set provides no action evidence. |
 | `fallbacks[]` | Each switch between engines, with the reason. |
 | `no_results_reason` | `none`, `low_coverage` (hits do not address the question), `no_results`, `filtered_out`, `engines_failed`, or `budget_exhausted` when the shared budget expired before any results were returned. |
 | `filters.report` | What was post-filtered and how many results were dropped or kept with unknown dates. |

@@ -43,6 +43,7 @@ Assam?", even before its snippet says so.
 
 from __future__ import annotations
 
+import re
 from typing import Any, Dict, Iterable, List, Optional
 
 from .queryfocus import split_subject
@@ -137,6 +138,29 @@ could should would will shall may might must explain describe define list
 """.split())
 
 
+# Explicit advice requests need evidence for the requested action, not just a
+# page about the topic. Keep this narrow so ordinary factual queries are not
+# penalized for absent verbs in a result title or snippet.
+_ACTION_REQUEST = re.compile(
+    r"\bwhat\s+(?:should|can|could|would)\s+(?:i|we|you)\s+do\s+to\s+([a-z][a-z0-9_-]*)\b"
+    r"|\bhow\s+(?:should|can|could|would)\s+(?:i|we|you)\s+([a-z][a-z0-9_-]*)\b",
+    re.IGNORECASE,
+)
+_ACTION_ALIASES = {
+    "fix": {"fix", "repair", "resolve", "troubleshoot"},
+    "handle": {"handle", "manage", "deal", "address"},
+    "prevent": {"prevent", "avoid", "stop"},
+    "treat": {"treat", "manage", "relieve"},
+}
+
+
+def _requested_action(question: str) -> Optional[str]:
+    match = _ACTION_REQUEST.search(question or "")
+    if not match:
+        return None
+    return (match.group(1) or match.group(2) or "").casefold()
+
+
 def _field(result: Any, name: str) -> str:
     """Read a field from a result object *or* a result mapping."""
     if isinstance(result, dict):
@@ -180,6 +204,7 @@ def assess_coverage(question: str, results: Iterable[Any]) -> Dict[str, Any]:
     ``note``        one honest sentence for the caller
     """
     distinguishing = distinguishing_terms(question or "")
+    action = _requested_action(question)
     if not distinguishing:
         return {
             "status": "unknown",
@@ -187,6 +212,7 @@ def assess_coverage(question: str, results: Iterable[Any]) -> Dict[str, Any]:
             "matched": 0,
             "total": 0,
             "note": "the question has no distinctive terms to check coverage against",
+            "requested_action": {"term": action, "status": "unknown"} if action else None,
         }
     items = list(results or [])
     if not items:
@@ -196,17 +222,29 @@ def assess_coverage(question: str, results: Iterable[Any]) -> Dict[str, Any]:
             "matched": 0,
             "total": len(distinguishing),
             "note": "no results were returned, so nothing addresses the question",
+            "requested_action": {"term": action, "status": "missing"} if action else None,
         }
+    result_terms = [_result_terms(result) for result in items]
     best_matched = 0
     best_ratio = 0.0
-    for result in items:
-        result_terms = _result_terms(result)
-        matched = sum(1 for term in distinguishing if term in result_terms)
+    for terms in result_terms:
+        matched = sum(1 for term in distinguishing if term in terms)
         ratio = matched / len(distinguishing)
         if ratio > best_ratio:
             best_ratio = ratio
             best_matched = matched
-    if best_ratio >= GOOD:
+    action_report = None
+    action_missing = False
+    if action:
+        accepted_terms = _ACTION_ALIASES.get(action, {action})
+        action_found = any(bool(accepted_terms & terms) for terms in result_terms)
+        action_report = {"term": action, "status": "matched" if action_found else "missing"}
+        action_missing = not action_found
+    if action_missing:
+        status = "low"
+        note = (f"results mention the topic but do not address the requested action "
+                f"({action}); treat them as leads, not instructions")
+    elif best_ratio >= GOOD:
         status = "good"
         note = (f"the results address {best_matched} of {len(distinguishing)} "
                 f"distinguishing terms of the question")
@@ -226,6 +264,7 @@ def assess_coverage(question: str, results: Iterable[Any]) -> Dict[str, Any]:
         "matched": best_matched,
         "total": len(distinguishing),
         "note": note,
+        "requested_action": action_report,
     }
 
 
