@@ -172,6 +172,26 @@ def reformulate(
     # not merely re-ranked. General gazetteer domains only.
     from .intent import classify_query
     intent = classify_query(question)
+    # Technical troubleshooting often needs a version-specific source rather
+    # than generic programming homepages. Add the official documentation as a
+    # constrained variant while preserving the user's full question first.
+    existing_scopes, _ = parse_site_scopes(question)
+    if not existing_scopes:
+        low = question.casefold()
+        docs_scope = ""
+        if re.search(r"\bpython\b", low):
+            version = re.search(r"\b(3\.\d{1,2})\b", low)
+            docs_scope = f"docs.python.org/{version.group(1)}" if version else "docs.python.org"
+        elif re.search(r"\bnode(?:\.js)?\b", low):
+            docs_scope = "nodejs.org/docs"
+        elif re.search(r"\bdjango\b", low):
+            docs_scope = "docs.djangoproject.com"
+        elif re.search(r"\brust\b", low):
+            docs_scope = "doc.rust-lang.org"
+        if docs_scope and re.search(r"\b(error|exception|failure|issue|bug|crash|"
+                                    r"cancel(?:lation)?|how|fix|handle|troubleshoot)\b", low):
+            candidates.append({"text": f"{question} site:{docs_scope}",
+                               "strategy": "official_docs"})
     if intent.jurisdiction_domains and intent.answer_type in ("procedure", "statistic", "current_event"):
         candidates.append({"text": f"{question} site:{intent.jurisdiction_domains[0]}",
                            "strategy": "jurisdiction"})
@@ -228,8 +248,8 @@ def reformulate(
     # form and a decomposed sub-question are more informative than a generic
     # bag-of-words rewrite. With the default three-query budget, keywords used
     # to crowd those higher-value forms out of the plan.
-    priority = {"original": 0, "focus": 1, "jurisdiction": 2,
-                "sub_question": 3, "keywords": 4, "synonym": 5}
+    priority = {"original": 0, "official_docs": 1, "focus": 2,
+                "jurisdiction": 3, "sub_question": 4, "keywords": 5, "synonym": 6}
     candidates = [item for _index, item in sorted(
         enumerate(candidates),
         key=lambda pair: (priority.get(pair[1]["strategy"], 99), pair[0]),

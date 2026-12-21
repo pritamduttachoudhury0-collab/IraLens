@@ -62,6 +62,20 @@ def test_query_compiler_drops_question_fillers_and_abstains_on_one_term():
     assert '"taskgroup"' in expression
 
 
+def test_local_index_enforces_site_scope_from_reformulated_query(tmp_path):
+    index = SQLiteSearchIndex(tmp_path / "index.sqlite3")
+    index.add_hits([
+        hit("https://docs.python.org/3.11/library/asyncio-task.html",
+            "asyncio TaskGroup cancellation", "TaskGroup cancellation and exceptions."),
+        hit("https://example.org/python-asyncio",
+            "asyncio TaskGroup cancellation", "TaskGroup cancellation and exceptions."),
+    ])
+    results = index.search("Python asyncio TaskGroup cancellation site:docs.python.org/3.11", 5)
+    assert [result.url for result in results] == [
+        "https://docs.python.org/3.11/library/asyncio-task.html"
+    ]
+
+
 def test_local_index_does_not_return_topical_neighbor_on_shared_function_word(tmp_path):
     index = SQLiteSearchIndex(tmp_path / "index.sqlite3")
     assert index.add_hits([hit(

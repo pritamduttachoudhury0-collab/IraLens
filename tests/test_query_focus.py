@@ -186,6 +186,18 @@ def test_anaphoric_follow_up_subquestion_keeps_its_subject():
     assert "it" not in follow_up["text"].split()
 
 
+def test_python_troubleshooting_adds_versioned_official_docs_variant():
+    question = (
+        "Python asyncio TaskGroup in Python 3.11 raises ExceptionGroup on cancellation: "
+        "what causes it, and how should I handle it?"
+    )
+    variants = reformulate(question, max_queries=3)
+    assert variants[0] == {"text": question, "strategy": "original"}
+    official = next(item for item in variants if item["strategy"] == "official_docs")
+    assert "site:docs.python.org/3.11" in official["text"]
+    assert "TaskGroup" in official["text"]
+
+
 def test_technical_follow_up_subquestion_is_not_a_pronoun_only_search():
     question = (
         "Python asyncio TaskGroup in Python 3.11 raises ExceptionGroup on cancellation: "

@@ -23,10 +23,10 @@ from urllib.parse import parse_qsl, urlsplit
 
 from ..config import state_dir
 from ..errors import SourceUnavailableError
-from .querytext import term_set
+from .querytext import parse_site_scopes, term_set
 from .schema import SearchFilters, SearchHit
 from .engines.base import POST, SearchBackend
-from .urls import canonical_url, domain_of
+from .urls import canonical_url, domain_of, scope_matches
 
 _DEFAULT_MAX_DOCUMENTS = 10000
 _MAX_URL_CHARS = 4096
@@ -272,8 +272,9 @@ class SQLiteSearchIndex:
         return changed
 
     def search(self, query: str, limit: int, *, offset: int = 0) -> List[SearchHit]:
-        match = _safe_match_query(query)
-        query_terms = {term for term in term_set(_NEGATIVE.sub(" ", query or ""))
+        site_scopes, cleaned_query = parse_site_scopes(query or "")
+        match = _safe_match_query(cleaned_query)
+        query_terms = {term for term in term_set(_NEGATIVE.sub(" ", cleaned_query))
                        if term not in _INDEX_STOPWORDS and len(term) > 2}
         if not match or limit <= 0 or not self.path.exists():
             return []
@@ -288,6 +289,8 @@ class SQLiteSearchIndex:
             """, (match, min(500, max(50, limit + offset)))).fetchall()
         hits: List[SearchHit] = []
         for row in rows:
+            if site_scopes and not any(scope_matches(row["url"], scope) for scope in site_scopes):
+                continue
             row_terms = term_set(f"{row['title']} {row['snippet']} {row['url']}")
             minimum_overlap = min(2, len(query_terms))
             if len(query_terms & row_terms) < minimum_overlap:
