@@ -50,6 +50,32 @@ def test_index_persists_metadata_and_retrieves_matches(tmp_path):
     assert "retrieval_mode" in results[0].raw
 
 
+def test_query_compiler_drops_question_fillers_and_abstains_on_one_term():
+    assert _safe_match_query("What should I do to fix it?") == '"fix"'
+    expression = _safe_match_query(
+        "Python asyncio TaskGroup in Python 3.11 raises ExceptionGroup on cancellation: "
+        "what causes it, and how should I handle it?"
+    )
+    assert "what" not in expression.split(" OR ")
+    assert "should" not in expression.split(" OR ")
+    assert '"python"' in expression
+    assert '"taskgroup"' in expression
+
+
+def test_local_index_does_not_return_topical_neighbor_on_shared_function_word(tmp_path):
+    index = SQLiteSearchIndex(tmp_path / "index.sqlite3")
+    assert index.add_hits([hit(
+        url="https://sourdough.example.org/smell",
+        title="What Should Sourdough Starter Smell Like?",
+        snippet="A sourdough starter should have a pleasant smell.",
+    )]) == 1
+    query = (
+        "Python asyncio TaskGroup in Python 3.11 raises ExceptionGroup on cancellation: "
+        "what causes it, and how should I handle it?"
+    )
+    assert index.search(query, 5) == []
+
+
 def test_query_compiler_quotes_terms_and_discards_fts_operators():
     expression = _safe_match_query('solar OR "wind power" -"coal power" NEAR(secret)')
     assert expression
