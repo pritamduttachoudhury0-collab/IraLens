@@ -172,6 +172,33 @@ def test_a_longer_keyword_form_is_still_sent():
     assert "c++" in keywords["text"]
 
 
+def test_anaphoric_follow_up_subquestion_keeps_its_subject():
+    question = (
+        "Why does my sourdough starter smell like alcohol, and what should I do to fix it?"
+    )
+    out = reformulate(question, max_queries=5)
+    assert out[0] == {"text": question, "strategy": "original"}
+    follow_up = next(
+        q for q in out if q["strategy"] == "sub_question" and "fix" in q["text"]
+    )
+    assert "sourdough" in follow_up["text"]
+    assert "alcohol" in follow_up["text"]
+    assert "it" not in follow_up["text"].split()
+
+
+def test_technical_follow_up_subquestion_is_not_a_pronoun_only_search():
+    question = (
+        "Python asyncio TaskGroup in Python 3.11 raises ExceptionGroup on cancellation: "
+        "what causes it, and how should I handle it?"
+    )
+    out = reformulate(question, max_queries=5)
+    follow_up = [q["text"] for q in out if q["strategy"] == "sub_question"]
+    assert any("python" in text.lower() and "taskgroup" in text.lower()
+               and "handle" in text.lower() for text in follow_up), follow_up
+    assert not any(text.lower().strip() in {"how should i handle it", "handle it"}
+                   for text in follow_up)
+
+
 # ------------------------------------------------------------- E-36 scope
 def test_the_site_scope_keeps_its_path():
     """A path scope is a repository or a subreddit, not a website."""

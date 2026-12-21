@@ -184,9 +184,28 @@ def reformulate(
         # sub-question inherits it, or a split quietly widens the search.
         scope_domains, _ = parse_site_scopes(question)
         scope = " ".join(f"site:{domain}" for domain in scope_domains)
-        for part in subs:
-            text = f"{part} {scope}".strip() if scope else part
-            candidates.append({"text": text, "strategy": "sub_question"})
+
+        # A split can strand an anaphor in a query by itself: "... and how
+        # should I handle it?" becomes the near-useless search "handle it".
+        # Keep the original intact, but give dependent clauses a compact
+        # lexical anchor from the first clause before removing stopwords.
+        anchor = _keywords(subs[0])[:8]
+        anaphora = re.compile(
+            r"\b(?:it|this|that|these|those|they|them|its|their|thereof|such)\b",
+            re.IGNORECASE,
+        )
+        for index, part in enumerate(subs):
+            text = part
+            if index and anchor and anaphora.search(part):
+                resolved = anaphora.sub(" ", part)
+                resolved = re.sub(r"\s+", " ", resolved).strip(" ?.;,:")
+                text = " ".join([*anchor, resolved]).strip()
+            if scope:
+                text = f"{text} {scope}".strip()
+            # Let the broader keyword strategy retain its own label when an
+            # anchored follow-up collapses to exactly the same text.
+            if text.casefold() != " ".join(keywords).casefold():
+                candidates.append({"text": text, "strategy": "sub_question"})
 
     swapped = question
     for term, alts in synonyms.items():
