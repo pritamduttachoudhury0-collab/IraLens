@@ -36,7 +36,7 @@ on:
 
 jobs:
   long-form-probe:
-    if: ${{ inputs.long_form_probe }}
+    if: ${{ inputs.long_form_probe || github.event.label.name == 'long-form-probe' }}
     runs-on: ubuntu-latest
     timeout-minutes: 8
     steps:
@@ -50,8 +50,8 @@ jobs:
           pip install -e .
       - name: Run two uncached long-form searches
         env:
-          QUERY_1: ${{ inputs.query_1 }}
-          QUERY_2: ${{ inputs.query_2 }}
+          QUERY_1: "${{ inputs.query_1 || 'Why does my sourdough starter smell like alcohol, and what should I do to fix it?' }}"
+          QUERY_2: "${{ inputs.query_2 || 'Python asyncio TaskGroup in Python 3.11 raises ExceptionGroup on cancellation: what causes it, and how should I handle it?' }}"
         run: |
           python scripts/long_form_probe.py --query "$QUERY_1" --query "$QUERY_2" --output "$RUNNER_TEMP/long-form-search.json"
       - name: Upload search evidence
@@ -64,7 +64,7 @@ jobs:
           retention-days: 30
 
   capture:
-    if: ${{ !inputs.long_form_probe }}
+    if: ${{ !inputs.long_form_probe && github.event.label.name != 'long-form-probe' }}
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -100,7 +100,7 @@ jobs:
           fi
 
   canary:
-    if: ${{ !inputs.long_form_probe }}
+    if: ${{ !inputs.long_form_probe && github.event.label.name != 'long-form-probe' }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
