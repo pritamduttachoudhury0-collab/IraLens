@@ -188,11 +188,16 @@ def reformulate(
             docs_scope = "docs.djangoproject.com"
         elif re.search(r"\brust\b", low):
             docs_scope = "doc.rust-lang.org"
-        if docs_scope and re.search(r"\b(error|exception|failure|issue|bug|crash|"
-                                    r"cancel(?:lation)?|how|fix|handle|troubleshoot)\b", low):
+        is_troubleshooting = bool(re.search(
+            r"\b(error|exception|failure|issue|bug|crash|cancel(?:lation)?|"
+            r"how|fix|handle|troubleshoot)\b", low))
+        if docs_scope and is_troubleshooting:
             docs_terms = _keywords(question)
             docs_query = " ".join([f"site:{docs_scope}", *docs_terms])
             candidates.append({"text": docs_query, "strategy": "official_docs"})
+        if docs_scope and is_troubleshooting:
+            focused_terms = _keywords(question)
+            candidates.append({"text": " ".join(focused_terms), "strategy": "technical_focus"})
     if intent.jurisdiction_domains and intent.answer_type in ("procedure", "statistic", "current_event"):
         candidates.append({"text": f"{question} site:{intent.jurisdiction_domains[0]}",
                            "strategy": "jurisdiction"})
@@ -249,8 +254,9 @@ def reformulate(
     # form and a decomposed sub-question are more informative than a generic
     # bag-of-words rewrite. With the default three-query budget, keywords used
     # to crowd those higher-value forms out of the plan.
-    priority = {"original": 0, "official_docs": 1, "focus": 2,
-                "jurisdiction": 3, "sub_question": 4, "keywords": 5, "synonym": 6}
+    priority = {"original": 0, "official_docs": 1, "technical_focus": 2,
+                "focus": 3, "jurisdiction": 4, "sub_question": 5,
+                "keywords": 6, "synonym": 7}
     candidates = [item for _index, item in sorted(
         enumerate(candidates),
         key=lambda pair: (priority.get(pair[1]["strategy"], 99), pair[0]),
