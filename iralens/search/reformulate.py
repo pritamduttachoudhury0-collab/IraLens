@@ -190,8 +190,9 @@ def reformulate(
             docs_scope = "doc.rust-lang.org"
         if docs_scope and re.search(r"\b(error|exception|failure|issue|bug|crash|"
                                     r"cancel(?:lation)?|how|fix|handle|troubleshoot)\b", low):
-            candidates.append({"text": f"{question} site:{docs_scope}",
-                               "strategy": "official_docs"})
+            docs_terms = _keywords(question)
+            docs_query = " ".join([f"site:{docs_scope}", *docs_terms])
+            candidates.append({"text": docs_query, "strategy": "official_docs"})
     if intent.jurisdiction_domains and intent.answer_type in ("procedure", "statistic", "current_event"):
         candidates.append({"text": f"{question} site:{intent.jurisdiction_domains[0]}",
                            "strategy": "jurisdiction"})

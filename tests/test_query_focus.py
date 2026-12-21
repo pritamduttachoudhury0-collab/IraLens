@@ -195,7 +195,7 @@ def test_python_troubleshooting_adds_versioned_official_docs_variant():
     assert variants[0] == {"text": question, "strategy": "original"}
     official = next(item for item in variants if item["strategy"] == "official_docs")
     assert "site:docs.python.org/3.11" in official["text"]
-    assert "TaskGroup" in official["text"]
+    assert "taskgroup" in official["text"].casefold()
 
 
 def test_technical_follow_up_subquestion_is_not_a_pronoun_only_search():
