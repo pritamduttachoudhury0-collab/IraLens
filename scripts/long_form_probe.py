@@ -52,6 +52,11 @@ def _search(lens: Any, query: str) -> dict[str, Any]:
     return record
 
 
+def _command_escape(value: str) -> str:
+    """Escape workflow-command data so query/result text cannot forge commands."""
+    return value.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
+
+
 def _step_summary(report: dict[str, Any]) -> str:
     """A readable, HTML-escaped summary visible in the GitHub check API."""
     lines = ["# Long-form IraLens search probe", "",
@@ -101,6 +106,17 @@ def main(argv: Sequence[str] | None = None) -> int:
         for provider in record.get("providers", []):
             print(f"  provider {provider.get('engine')}: {provider.get('status')} "
                   f"{provider.get('kind') or ''}")
+        annotation = {
+            "query": record["query"],
+            "latency_seconds": record["latency_seconds"],
+            "no_results_reason": record.get("no_results_reason"),
+            "coverage": record.get("coverage"),
+            "results": record.get("results", []),
+            "providers": record.get("providers", []),
+            "error": record.get("error"),
+        }
+        print("::notice title=Long-form search probe::" + _command_escape(
+            json.dumps(annotation, ensure_ascii=False, separators=(",", ":"))))
         if record.get("error"):
             print(f"  error {record['error']['type']}: {record['error']['detail']}")
     print(f"\nEvidence: {args.output}")

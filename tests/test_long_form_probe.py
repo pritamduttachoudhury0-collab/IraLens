@@ -1,4 +1,4 @@
-from scripts.long_form_probe import _step_summary
+from scripts.long_form_probe import _command_escape, _step_summary
 
 
 def test_github_step_summary_escapes_provider_and_query_text():
@@ -12,3 +12,8 @@ def test_github_step_summary_escapes_provider_and_query_text():
     assert "&lt;img" in summary
     assert "<script>" not in summary
     assert "<img" not in summary
+
+
+def test_workflow_command_escape_blocks_forged_annotations():
+    escaped = _command_escape("ok\n::error::forged%")
+    assert escaped == "ok%0A::error::forged%25"
