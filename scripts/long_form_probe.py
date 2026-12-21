@@ -42,6 +42,7 @@ def _search(lens: Any, query: str) -> dict[str, Any]:
                 for outcome in payload.get("outcomes", [])
             ],
             "provider_contributions": payload.get("provider_contributions", {}),
+            "query_forms": payload.get("queries", []),
         })
     except Exception as exc:  # keep evidence for both probes even if one fails
         record["error"] = {
@@ -111,6 +112,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             "latency_seconds": record["latency_seconds"],
             "no_results_reason": record.get("no_results_reason"),
             "coverage": record.get("coverage"),
+            "query_forms": record.get("query_forms", []),
             "results": record.get("results", []),
             "providers": record.get("providers", []),
             "error": record.get("error"),
