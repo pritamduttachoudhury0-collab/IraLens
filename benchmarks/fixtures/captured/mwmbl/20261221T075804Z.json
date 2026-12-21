@@ -1,0 +1,18 @@
+{
+  "lane": "mwmbl",
+  "query": "solar cell efficiency",
+  "ok": false,
+  "request": {
+    "url": "https://api.mwmbl.org/api/v1/search/?s=solar+cell+efficiency",
+    "headers": {
+      "Accept": "application/json",
+      "User-Agent": "IraLens/0.1"
+    },
+    "body": "",
+    "timeout": 11.999998617000017
+  },
+  "response": "",
+  "reason": "timeout",
+  "detail": "timeout",
+  "captured_at": "2026-12-21T07:58:04.421256+00:00"
+}
