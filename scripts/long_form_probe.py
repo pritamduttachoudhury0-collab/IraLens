@@ -7,6 +7,7 @@ provider outcomes for the supplied questions without changing frozen corpora.
 from __future__ import annotations
 
 import argparse
+import html
 import json
 import os
 import time
@@ -51,6 +52,16 @@ def _search(lens: Any, query: str) -> dict[str, Any]:
     return record
 
 
+def _step_summary(report: dict[str, Any]) -> str:
+    """A readable, HTML-escaped summary visible in the GitHub check API."""
+    lines = ["# Long-form IraLens search probe", "",
+             "Live uncached diagnostic; not a benchmark score.", ""]
+    for index, record in enumerate(report.get("queries", []), 1):
+        payload = html.escape(json.dumps(record, indent=2, ensure_ascii=False))
+        lines.extend((f"## Query {index}", "", "<pre>", payload, "</pre>", ""))
+    return "\n".join(lines)
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--query", action="append", required=True,
@@ -77,6 +88,10 @@ def main(argv: Sequence[str] | None = None) -> int:
     args.output.parent.mkdir(parents=True, exist_ok=True)
     args.output.write_text(json.dumps(report, indent=2, ensure_ascii=False) + "\n",
                            encoding="utf-8")
+    summary_path = os.environ.get("GITHUB_STEP_SUMMARY")
+    if summary_path:
+        with Path(summary_path).open("a", encoding="utf-8") as summary_file:
+            summary_file.write(_step_summary(report))
     for index, record in enumerate(records, 1):
         print(f"\n[{index}] {record['query']}")
         print(f"latency={record['latency_seconds']}s results={len(record.get('results', []))} "
