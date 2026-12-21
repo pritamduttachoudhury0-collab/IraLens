@@ -17,16 +17,16 @@ records at the end show exactly what was exercised and where.
 2. **Engine markup can drift.** Parsers are fixture-tested. If an engine's
    markup changes, the outcome is `layout_changed`, not silently wrong
    results.
-3. **The default general-search chain has only two currently captured
-   providers.** Bing and Mwmbl succeeded in the most recent nightly probe
-   (Bing 7/7, Mwmbl 6/7 captures across Dec 15–20, 2026). Brave public HTML,
-   Marginalia and DuckDuckGo were removed from defaults after repeated CI
-   refusals (Brave HTML 429 on its one capture; Marginalia timeout/429 7/7;
-   DuckDuckGo CAPTCHA 7/7) but remain configurable. These are captures from
-   one network and one probe query, not a universal availability estimate.
-   Bing's parser handles classic `li.b_algo` and newer result wrappers, but
-   markup can still change. There is no proven third independent general
-   index in the defaults yet.
+3. **The default general-search chain does not yet have two stable live
+   general indexes.** The Dec 21, 2026 canary measured Mwmbl solo success at
+   0.9833 and Bing at 0.0; the preceding run measured Bing at 0.9333 and
+   Mwmbl at 0.0. Only one general engine met the 0.8 gate on either run, and
+   it alternated. Captures show a provider can answer one probe; they do not
+   establish stable query coverage. Brave public HTML, Marginalia and
+   DuckDuckGo were removed from defaults after repeated CI refusals (Brave
+   HTML 429 on its one capture; Marginalia timeout/429 7/7; DuckDuckGo CAPTCHA
+   7/7) but remain configurable. There is no proven second independent
+   general index that reliably clears the live gate yet.
 4. **The integrated browser engine ships bundled and is startup-probed.**
    Core Obscura source (`bd9529418b7fa975b50eabeac415cfaaa865a588`, the
    `v0.2.5` tag commit) is vendored under `iralens/_internal/browser_engine/vendor/obscura`
@@ -44,6 +44,13 @@ records at the end show exactly what was exercised and where.
    direct reader fetch with a browser-like UA; bot-walled sites answer with
    a challenge. The browser engine, when installed, is the rendered
    fallback.
+
+The latest Dec 21, 2026 live canary also measured `quality_dev=0.7286` and
+`quality_heldout=0.7667`, both below the frozen 0.85 target. Availability was
+1.0, but that does not compensate for quality or redundancy failures. A fresh
+long-form probe for a TaskGroup cancellation question returned a CPython PR
+and generic Python pages, then correctly reported `low_coverage` and a missing
+`handle` action. The probe is diagnostic evidence, not a benchmark score.
 
 ## News, archive and story-level lanes
 
