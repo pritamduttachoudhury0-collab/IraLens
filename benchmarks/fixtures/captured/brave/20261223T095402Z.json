@@ -1,0 +1,10 @@
+{
+  "lane": "brave",
+  "query": "solar cell efficiency",
+  "ok": false,
+  "request": {},
+  "response": "",
+  "reason": "source_unavailable",
+  "detail": "not_configured",
+  "captured_at": "2026-12-23T09:54:02.774848+00:00"
+}

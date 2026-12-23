@@ -1,0 +1,39 @@
+{
+  "lane": "marginalia",
+  "query": "solar cell efficiency",
+  "ok": true,
+  "request": {
+    "url": "https://api2.marginalia-search.com/search?query=solar+cell+efficiency&count=5",
+    "headers": {
+      "Accept": "application/json",
+      "API-Key": "***",
+      "User-Agent": "IraLens/0.1"
+    },
+    "body": "",
+    "timeout": 7.9999978959999964
+  },
+  "response": "{\"license\":\"CC-BY-NC-SA 4.0\",\"page\":1,\"pages\":11,\"query\":\"solar cell efficiency\",\"results\":[{\"url\":\"https://forums.adafruit.com/viewtopic.php?t\\u003d219737\",\"title\":\"Enquiry about solar cell product Round Solar Panel (Product ID 700): Solar cell efficiency, fill factor, Capacitance and - ad...\",\"description\":\"Enquiry about solar cell product Round Solar Panel, Product ID 700, : Solar cell efficiency, fill factor, Capacitance and. Wearable electronics: boards, conductive materials, and projects from Adafruit. Please be positive and constructive with...\",\"quality\":2.566274376628521,\"format\":\"html\",\"resultsFromDomain\":6,\"details\":[[]]},{\"url\":\"https://chillphysicsenjoyer.substack.com/p/preliminary-thoughts-on-solar-cell\",\"title\":\"Preliminary Thoughts on Solar Cell Efficiency\",\"description\":\"Why should we care about solar cell efficiency. From lurking online, Ive noticed that a few startups have been focused on their solar cell efficiency numbers as a key metric. One firm is Oxford PV, where on their main page, we see a big...\",\"quality\":2.6851974340261457,\"format\":\"html\",\"resultsFromDomain\":3,\"details\":[[]]},{\"url\":\"https://journals.le.ac.uk/index.php/pst/article/download/2166/2070/3180\",\"title\":\"Journal of Physics Special Topics P4_4 The Solar Cell Efficiency of Superman\",\"description\":\"Journal of Physics Special Topics P4_4 The Solar Cell Efficiency of Superman. M. Szczykulska, J, J, Watson, L. Garratt-Smithson, A, W. Muir Department of Physics and Astronomy, University of Leicester, Leicester, LE1 7RH. October 31, 2013\",\"quality\":2.8969700329686257,\"format\":\"pdf\",\"resultsFromDomain\":16,\"details\":[[]]},{\"url\":\"https://www.yalescientific.org/2015/03/improving-solar-cell-efficiency-with-carbon-nanotubes/\",\"title\":\"Improving Solar Cell Efficiency with Carbon Nanotubes – Yale Scientific Magazine\",\"description\":\"Improving Solar Cell Efficiency with Carbon Nanotubes. March 5, 2015 Solar energy is a topic on everyones mind: environmentalists, scientists and engineers, conscious citizens. New research conducted by Yale scientists reveals ways to make...\",\"quality\":2.945059932334921,\"format\":\"html\",\"resultsFromDomain\":18,\"details\":[[]]},{\"url\":\"https://www.sciencepublishinggroup.com/journal/special-issue/129040\",\"title\":\"Effect of X-ray Radiation on Solar Cell Efficiency :: Special Issue :: Science Publishing Group\",\"description\":\"Effect of X-ray Radiation on Solar Cell Efficiency. Submission Deadline: 1 October 2022 Status: Submission Closed Lead Guest Editor: Yilmaz Sahin About This Special Issue The purpose of this special issue is to investigate the existence of...\",\"quality\":2.977482585149634,\"format\":\"html\",\"resultsFromDomain\":177,\"details\":[[]]}]}",
+  "hits": [
+    {
+      "title": "Enquiry about solar cell product Round Solar Panel (Product ID 700): Solar cell efficiency, fill factor, Capacitance and - ad...",
+      "url": "https://forums.adafruit.com/viewtopic.php?t=219737"
+    },
+    {
+      "title": "Preliminary Thoughts on Solar Cell Efficiency",
+      "url": "https://chillphysicsenjoyer.substack.com/p/preliminary-thoughts-on-solar-cell"
+    },
+    {
+      "title": "Journal of Physics Special Topics P4_4 The Solar Cell Efficiency of Superman",
+      "url": "https://journals.le.ac.uk/index.php/pst/article/download/2166/2070/3180"
+    },
+    {
+      "title": "Improving Solar Cell Efficiency with Carbon Nanotubes – Yale Scientific Magazine",
+      "url": "https://www.yalescientific.org/2015/03/improving-solar-cell-efficiency-with-carbon-nanotubes/"
+    },
+    {
+      "title": "Effect of X-ray Radiation on Solar Cell Efficiency :: Special Issue :: Science Publishing Group",
+      "url": "https://www.sciencepublishinggroup.com/journal/special-issue/129040"
+    }
+  ],
+  "captured_at": "2026-12-23T09:53:51.260286+00:00"
+}
