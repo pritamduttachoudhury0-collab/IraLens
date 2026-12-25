@@ -37,6 +37,19 @@ def test_the_request_shape_says_which_kind_of_source_is_wanted(question, expecte
     assert set(request_kinds(question)) == expected
 
 
+def test_technical_troubleshooting_prefers_versioned_manual_pages():
+    question = (
+        "Python asyncio TaskGroup in Python 3.11 raises ExceptionGroup on cancellation: "
+        "what causes it, and how should I handle it?"
+    )
+    assert request_kinds(question) == frozenset({"documentation"})
+    assert _request_kind_bonus(
+        "https://docs.python.org/3.11/library/asyncio-task.html",
+        "Coroutines and Tasks — Task Groups", question,
+    ) == _REQUEST_KIND_BONUS
+    assert _request_kind_bonus("https://docs.python.org/", "Python documentation", question) == 0.0
+
+
 def test_a_question_without_a_request_shape_asks_for_nothing_in_particular():
     assert request_kinds("Brahmaputra River length") == frozenset()
 

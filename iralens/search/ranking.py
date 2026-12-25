@@ -220,6 +220,19 @@ def request_kinds(question: str) -> frozenset:
         # download" names no subject at all); then the shape is the query.
         shape = question or ""
         if not _starts_with_request_word(question or ""):
+            # A technical error/cancellation question asks for procedural
+            # help even when its grammar is not in the request lexicon.
+            # Prefer a relevant official manual page, but keep the bonus
+            # bounded below direct answer relevance.
+            low = (question or "").casefold()
+            technical = re.search(
+                r"\b(python|asyncio|taskgroup|exceptiongroup|javascript|node(?:\.js)?|"
+                r"django|rust|kubernetes|docker|fastapi)\b", low)
+            troubleshooting = re.search(
+                r"\b(error|exception|failure|bug|crash|cancellation|cancel|"
+                r"fix|handle|troubleshoot|how should|how do i)\b", low)
+            if technical and troubleshooting:
+                return frozenset({"documentation"})
             return frozenset()
     words = set(shape.lower().replace(",", " ").replace("-", " ").split())
     kinds = set()

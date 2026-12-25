@@ -172,6 +172,32 @@ def reformulate(
     # not merely re-ranked. General gazetteer domains only.
     from .intent import classify_query
     intent = classify_query(question)
+    # Technical troubleshooting often needs a version-specific source rather
+    # than generic programming homepages. Add the official documentation as a
+    # constrained variant while preserving the user's full question first.
+    existing_scopes, _ = parse_site_scopes(question)
+    if not existing_scopes:
+        low = question.casefold()
+        docs_scope = ""
+        if re.search(r"\bpython\b", low):
+            version = re.search(r"\b(3\.\d{1,2})\b", low)
+            docs_scope = f"docs.python.org/{version.group(1)}" if version else "docs.python.org"
+        elif re.search(r"\bnode(?:\.js)?\b", low):
+            docs_scope = "nodejs.org/docs"
+        elif re.search(r"\bdjango\b", low):
+            docs_scope = "docs.djangoproject.com"
+        elif re.search(r"\brust\b", low):
+            docs_scope = "doc.rust-lang.org"
+        is_troubleshooting = bool(re.search(
+            r"\b(error|exception|failure|issue|bug|crash|cancel(?:lation)?|"
+            r"how|fix|handle|troubleshoot)\b", low))
+        if docs_scope and is_troubleshooting:
+            docs_terms = _keywords(question)
+            docs_query = " ".join([f"site:{docs_scope}", *docs_terms])
+            candidates.append({"text": docs_query, "strategy": "official_docs"})
+        if docs_scope and is_troubleshooting:
+            focused_terms = _keywords(question)
+            candidates.append({"text": " ".join(focused_terms), "strategy": "technical_focus"})
     if intent.jurisdiction_domains and intent.answer_type in ("procedure", "statistic", "current_event"):
         candidates.append({"text": f"{question} site:{intent.jurisdiction_domains[0]}",
                            "strategy": "jurisdiction"})
@@ -184,9 +210,28 @@ def reformulate(
         # sub-question inherits it, or a split quietly widens the search.
         scope_domains, _ = parse_site_scopes(question)
         scope = " ".join(f"site:{domain}" for domain in scope_domains)
-        for part in subs:
-            text = f"{part} {scope}".strip() if scope else part
-            candidates.append({"text": text, "strategy": "sub_question"})
+
+        # A split can strand an anaphor in a query by itself: "... and how
+        # should I handle it?" becomes the near-useless search "handle it".
+        # Keep the original intact, but give dependent clauses a compact
+        # lexical anchor from the first clause before removing stopwords.
+        anchor = _keywords(subs[0])[:8]
+        anaphora = re.compile(
+            r"\b(?:it|this|that|these|those|they|them|its|their|thereof|such)\b",
+            re.IGNORECASE,
+        )
+        for index, part in enumerate(subs):
+            text = part
+            if index and anchor and anaphora.search(part):
+                resolved = anaphora.sub(" ", part)
+                resolved = re.sub(r"\s+", " ", resolved).strip(" ?.;,:")
+                text = " ".join([*anchor, resolved]).strip()
+            if scope:
+                text = f"{text} {scope}".strip()
+            # Let the broader keyword strategy retain its own label when an
+            # anchored follow-up collapses to exactly the same text.
+            if text.casefold() != " ".join(keywords).casefold():
+                candidates.append({"text": text, "strategy": "sub_question"})
 
     swapped = question
     for term, alts in synonyms.items():
@@ -209,8 +254,9 @@ def reformulate(
     # form and a decomposed sub-question are more informative than a generic
     # bag-of-words rewrite. With the default three-query budget, keywords used
     # to crowd those higher-value forms out of the plan.
-    priority = {"original": 0, "focus": 1, "jurisdiction": 2,
-                "sub_question": 3, "keywords": 4, "synonym": 5}
+    priority = {"original": 0, "official_docs": 1, "technical_focus": 2,
+                "focus": 3, "jurisdiction": 4, "sub_question": 5,
+                "keywords": 6, "synonym": 7}
     candidates = [item for _index, item in sorted(
         enumerate(candidates),
         key=lambda pair: (priority.get(pair[1]["strategy"], 99), pair[0]),

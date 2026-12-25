@@ -34,26 +34,28 @@ with the same keys.
 
 ## Engines and the default chain
 
-The configured general chain is `bing -> mwmbl -> brave-web -> marginalia -> duckduckgo -> wikipedia -> semantic-search`:
+The default chain is `bing -> mwmbl -> wikipedia -> semantic-search`:
 
-- **bing** and **duckduckgo** fetch public results pages over direct HTTP
-  (no key needed). Bing is tried first; DuckDuckGo is a fallback and is not
-  counted as independent from Bing because it may share Bing results.
-- **mwmbl** is a keyless community index; **marginalia** is a separate
-  keyless index with an 8-second cap. Marginalia uses the provider's
-  documented shared `public` key; it is not a user credential. The public
-  Brave HTML lane (`brave-web`) is separate from the keyed Brave API and is
-  not live-verified here. No paid key is required.
+- **bing** fetches a public results page over direct HTTP (no key needed).
+- **mwmbl** is a keyless community index and the second default general lane.
+- **wikipedia** uses Wikimedia's official API as a supplemental source, not
+  general web search. No paid key is required for the default chain.
+- **duckduckgo**, **marginalia**, and public Brave HTML (`brave-web`) remain
+  configurable, but are not defaults: the latest seven nightly captures in
+  this checkout recorded DuckDuckGo CAPTCHA responses (7/7), Marginalia
+  timeouts or rate limits (7/7), and Brave public HTML rate limiting (1/1).
+  These are observations from the CI network, not a universal reachability
+  claim; an operator can explicitly include a lane in `IRALENS_SEARCH_ENGINES`
+  after validating it on their own network. DuckDuckGo is also not counted as
+  independent from Bing because it may share Bing results.
 - **mojeek** and **google-web** are explicit opt-ins, not defaults. Mojeek
   returned 403 in the recorded canary; public Google can challenge shared
   networks. Both have an 8–10 second cap and the shared circuit breaker.
-- **wikipedia** uses Wikimedia's official API with an identifying User-Agent
-  and at least one second between requests. It tries a detected language
-  edition first, then English if no local-edition hits are found. Detection
-  uses Unicode script plus conservative lexical hints for common Latin-script
-  languages; it is still a heuristic. Wikipedia is supplemental, not general
-  web search; for procedural/statistical/current queries the ranker caps it at
-  one result.
+  It tries a detected language edition first, then English if no local-edition
+  hits are found. Detection uses Unicode script plus conservative lexical
+  hints for common Latin-script languages; it is still a heuristic. For
+  procedural/statistical/current queries the ranker caps Wikipedia at one
+  result.
 - **semantic-search** is the optional `mcporter`/Exa bridge, used only when
   installed.
 - On current-event/news-shaped queries, **GDELT DOC 2.0** is routed before
@@ -199,7 +201,7 @@ a readable label, not a publisher-authored headline.
 | `engine_readiness` | Whether a lane is configured, supports pagination, and its circuit health (`closed`, `open`, `half_open`). |
 | `provider_contributions` | Per lane: physical attempts, raw hits, final returned/shared/exclusive results, and known index family. A skipped circuit is not an attempt. |
 | `paid_fallback` | Whether a configured paid backup was attempted, why, and the coverage of the free-only result set before that call. `attempted=false` does not by itself mean the free results answered the query; inspect `coverage` too. |
-| `coverage` | Token-boundary-aware subject coverage (`good` / `partial` / `low` / `unknown`); a non-empty result is not necessarily answer-bearing. |
+| `coverage` | Token-boundary-aware subject coverage (`good` / `partial` / `low` / `unknown`); a non-empty result is not necessarily answer-bearing. Explicit advice requests such as “what should I do to fix it?” also report `requested_action` (`matched` / `missing`) and cannot be called `good` when the result set provides no action evidence. |
 | `fallbacks[]` | Each switch between engines, with the reason. |
 | `no_results_reason` | `none`, `low_coverage` (hits do not address the question), `no_results`, `filtered_out`, `engines_failed`, or `budget_exhausted` when the shared budget expired before any results were returned. |
 | `filters.report` | What was post-filtered and how many results were dropped or kept with unknown dates. |
@@ -338,8 +340,9 @@ call retries live. Disable everything with `IRALENS_CACHE_ENABLED=false`.
 
 Every knob lives in `iralens/settings.py` and reads from `config.yaml` or
 `IRALENS_<KEY>` environment variables, e.g.
-`IRALENS_SEARCH_ENGINES=bing,mwmbl,brave-web,marginalia,duckduckgo,wikipedia`,
-`IRALENS_SEARCH_ADAPTIVE_QUERIES=false` to restore eager reformulation,
+`IRALENS_SEARCH_ENGINES=bing,mwmbl,brave-web,marginalia,duckduckgo,wikipedia`
+explicitly opts into the public HTML lanes (validate them on your network),
+`IRALENS_SEARCH_ADAPTIVE_QUERIES=false` restores eager reformulation,
 `IRALENS_SEARCH_SPECIALIST_ENGINES=false` to disable intent-routed APIs,
 `IRALENS_SEARXNG_INSTANCES`, or
 `IRALENS_BACKUP_SEARCH_PROVIDER=brave|serper|tavily` with
@@ -408,11 +411,13 @@ addresses. Diagnosis via fixtures (`tests/fixtures/search/ddg_captcha.html`,
 - **What was ours and is now fixed:** the DuckDuckGo and Bing backends crashed
   on a `None` context (`context.config` dereference) instead of degrading to
   the default timeout. Fixed; the wall fixtures pin the typed-refusal path.
-- **What the mesh does about it:** redundancy now comes from provider
-  diversity (Marginalia, Mwmbl, Common Crawl and the optional free-tier
-  lanes), counted over *general indexes only*. A walled lane is one honest
-  circuit-open in the diagnostics — not a reason to work around the
-  provider.
+- **What the mesh does about it:** keeps Bing and Mwmbl as the two general
+  keyless defaults, reports public-lane refusals, and leaves challenged
+  DuckDuckGo / rate-limited Brave HTML / Marginalia opt-in. Wikipedia and
+  intent-matched specialist sources supplement those defaults; Common Crawl
+  is only routed for scoped queries. This is not three independent general
+  indexes yet. A walled lane is one honest circuit-open in diagnostics, not a
+  reason to work around the provider.
 
 ### Stract lane retired (verified 2026-12-15)
 

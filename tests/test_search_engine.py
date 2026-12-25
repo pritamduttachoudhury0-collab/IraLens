@@ -55,6 +55,26 @@ GOOD = [("Solar report", "https://a.example.edu/solar", "Efficiency results."),
         ("Solar news", "https://news.example.com/solar", "Coverage.")]
 
 
+def test_default_general_search_survives_a_bing_outage_honestly(tmp_path):
+    """The default free fallback returns results and preserves Bing's failure."""
+    bing = FakeBackend("bing", error=SourceUnavailableError("Bing unavailable", detail="timeout"))
+    mwmbl = FakeBackend("mwmbl", hits=GOOD)
+    engine = make_engine(tmp_path, [bing, mwmbl],
+                         search_engines=("bing", "mwmbl"), search_min_engines=1)
+    response = engine.search(
+        "solar efficiency", options=SearchOptions(reformulate=False, cache="bypass")
+    )
+    assert response.results
+    assert all("mwmbl" in result.engines for result in response.results)
+    outcomes = {outcome.engine: outcome for outcome in response.outcomes}
+    assert outcomes["bing"].status == "failed"
+    assert outcomes["bing"].kind == "transient"
+    assert "timeout" in outcomes["bing"].detail.lower()
+    assert outcomes["mwmbl"].status == "results"
+    assert response.degraded is True
+    assert response.no_results_reason == "none"
+
+
 def test_fallback_when_first_engine_blocked_and_result_is_from_second(tmp_path):
     blocked = FakeBackend("duckduckgo", error=SourceUnavailableError("blocked", detail="captcha"))
     good = FakeBackend("bing", hits=GOOD)
@@ -373,13 +393,12 @@ def test_default_chain_uses_no_public_searx_and_includes_official_api_and_paid_o
     # an engine whose optional prerequisite is missing is "not configured",
     # not "failing".
     assert Settings().search_engines == (
-        "bing", "mwmbl", "brave-web", "marginalia", "duckduckgo",
-        "wikipedia", "semantic-search")
+        "bing", "mwmbl", "wikipedia", "semantic-search")
 
     engine = SearchEngine(Settings(), backends=build_backends())
     chain, readiness = engine.resolve_chain_with_readiness()
-    assert chain[:6] == ["bing", "mwmbl", "brave-web", "marginalia",
-                         "duckduckgo", "wikipedia"]
+    assert chain[:3] == ["bing", "mwmbl", "wikipedia"]
+    assert not ({"brave-web", "marginalia", "duckduckgo"} & set(chain))
     assert "mojeek" not in chain and "google-web" not in chain
     assert "semantic-search" in readiness
     if shutil.which("mcporter"):

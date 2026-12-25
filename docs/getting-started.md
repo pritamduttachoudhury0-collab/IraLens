@@ -65,7 +65,7 @@ fresh install:
 
 | Capability | Works out of the box | Notes |
 |---|---|---|
-| Keyless search (Bing, Mwmbl, Brave public HTML, Marginalia, DuckDuckGo, Wikipedia, intent-routed GDELT news) | yes* | *Live availability depends on your network and provider policy. Brave public HTML and Marginalia have not been live-verified here; outcomes are always reported honestly. |
+| Keyless search (Bing, Mwmbl, Wikipedia, intent-routed GDELT news) | yes* | *Live availability depends on your network and provider policy. Brave public HTML, Marginalia and DuckDuckGo are configurable opt-ins, not defaults: recent CI captures repeatedly saw CAPTCHA, rate-limit or timeout responses. Outcomes remain visible per provider. |
 | Page and PDF reading (local) | yes | Scanned-PDF OCR needs `pdftoppm` + `tesseract` installed. |
 | Research mode | yes | Quality depends on reachable search sources; output is leads, not verdicts. |
 | GitHub source | yes | Public data without credentials; `gh` CLI unlocks private repos and code search. |
@@ -90,12 +90,14 @@ iralens configure proxy=http://...        # engine proxy
 
 ### Provider mesh: optional free-tier keys
 
-The search mesh works with **zero keys** — Bing, Mwmbl, Brave public HTML,
-Marginalia, DuckDuckGo and Wikipedia are the default; Mojeek and Google public
-HTML are explicit opt-ins. A private SearXNG instance is added only when you
-configure it. Stract is retired from the defaults; Common Crawl is routed for
-site-scoped queries. Optional free-tier keys are *accelerators*, never
-requirements:
+The search mesh works with **zero keys** — Bing and Mwmbl are the general
+search defaults, with Wikipedia as a supplemental source. Brave public HTML,
+Marginalia and DuckDuckGo remain configurable opt-ins, but are not defaults
+because recent CI captures repeatedly returned CAPTCHA, rate-limit or timeout
+responses. Mojeek and Google public HTML are also explicit opt-ins. A private
+SearXNG instance is added only when configured. Stract is retired from the
+defaults; Common Crawl is routed for site-scoped queries. Optional free-tier
+keys are *accelerators*, never requirements:
 
 ```bash
 iralens configure providers               # which lanes are configured + quota state

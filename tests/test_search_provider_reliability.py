@@ -128,7 +128,7 @@ def test_public_adapters_are_registered_with_independent_index_families():
     assert index_family("brave") == index_family("brave-web") == "brave"
     assert index_family("google-pse") == index_family("google-web") == "google"
     assert index_family("searxng") == ""
-    assert "brave-web" in Settings().search_engines
+    assert "brave-web" not in Settings().search_engines
     assert "google-web" not in Settings().search_engines
     assert "mojeek" not in Settings().search_engines
 
@@ -332,7 +332,7 @@ def test_fair_slice_bounds_an_uncooperative_provider_and_preserves_fallback():
         pass
 
 
-def test_default_chain_keeps_an_independent_fallback_after_a_stall(tmp_path):
+def test_explicit_chain_keeps_an_independent_fallback_after_a_stall(tmp_path):
     release = threading.Event()
     finished = threading.Event()
 
@@ -345,14 +345,16 @@ def test_default_chain_keeps_an_independent_fallback_after_a_stall(tmp_path):
             finally:
                 finished.set()
 
-    names = Settings().search_engines
+    # Explicitly include a non-default lane so its timeout behavior remains
+    # covered without promising that this provider is a dependable default.
+    names = ("bing", "marginalia", "mwmbl", "duckduckgo", "wikipedia")
     slow = Slow("marginalia")
     backends = [Backend(n, result=[hit(n, f"https://example.org/{n}")]
                         if n in ("bing", "duckduckgo") else []) for n in names if n != "marginalia"]
     backends.insert(names.index("marginalia"), slow)
-    # Keep the default ordering and test a stall after one independent success.
+    # Test a stall after one success, then provider failure and fallback.
     for b in backends:
-        if b.name in ("mwmbl", "brave-web"):
+        if b.name == "mwmbl":
             b.error = SourceUnavailableError("test outage", detail="unavailable")
     eng = engine(tmp_path, backends)
     start = time.monotonic()
