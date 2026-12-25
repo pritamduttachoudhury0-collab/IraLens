@@ -17,6 +17,8 @@ person does. It can:
   things to load).
 - **Research** a question over several steps and tell you where each fact came
   from.
+- **Complete a task** by checking each requirement against source passages and
+  reporting what is verified, partial, or still unknown.
 
 It does all of this through **one** simple interface. A program does not need
 to know which search engine or which browser is doing the work underneath. It
@@ -229,8 +231,8 @@ called **Obscura**. "Headless" just means it runs without a visible window.
 - Obscura is the **primary** browser engine. It is not quietly swapped out for
   something else, and it is not an optional extra that silently disappears.
 - It runs inside IraLens and is controlled through a simple message protocol.
-- If the browser engine is not installed or cannot start, IraLens reports that
-  clearly (and tells you how to install it) instead of failing silently.
+- The bundled runtime needs no download. If it cannot start, IraLens reports
+  that clearly; an optional native binary can be installed separately.
 
 You can also drive the browser step by step (navigate, click, fill a form,
 take a screenshot) through the same interface.
@@ -255,6 +257,18 @@ Two honesty rules matter here:
 - The "confidence" numbers are **rough heuristics**, not precise probabilities.
   A finding marked *single source* or *contested* is telling you it is not
   well confirmed. IraLens does not dress up a guess as a certainty.
+
+---
+
+## 7b. How task mode works
+
+Task mode is for a deliverable such as “find five solar panel suppliers that
+ship to Assam.” It asks for missing information when that detail would change
+the result, discovers candidates, then checks each requirement against read
+source passages. Directory entries can identify leads but do not prove shipping.
+The report distinguishes verified work from partial or not-found results and
+can be resumed with its task ID. It is browser-free by default; no model or
+paid key is required. See [Task mode](docs/tasks.md).
 
 ---
 
@@ -288,6 +302,7 @@ You need Python 3.10 or newer.
 git clone https://github.com/pritamduttachoudhury0-collab/IraLens.git
 cd IraLens
 ./scripts/setup.sh        # creates a virtualenv, installs IraLens, health check
+source .venv/bin/activate
 iralens doctor            # shows what works and what is missing
 ```
 
@@ -303,10 +318,12 @@ pip install "iralens @ git+https://github.com/pritamduttachoudhury0-collab/IraLe
 iralens search "solar cell efficiency" --limit 5
 iralens search "latest news about interest rates" --limit 5 --json
 iralens open "https://example.com"
+iralens task "Find five solar panel suppliers shipping to Assam" --json
 iralens research "What are the effects of X?" --json
 ```
 
-The browser engine is optional for basic search and read. To install it:
+The browser engine is bundled and optional for basic search and read. To
+optionally download the native binary instead:
 
 ```bash
 iralens install-engine
@@ -373,7 +390,7 @@ challenge on their own behalf; it is not IraLens defeating one.
 
 - `README.md` — overview and quick start.
 - `ARCHITECTURE.md` — how the pieces fit together (more technical).
-- `docs/search.md`, `docs/research.md`, `docs/security.md` — deeper dives.
+- `docs/search.md`, `docs/tasks.md`, `docs/research.md`, `docs/security.md` — deeper dives.
 - `KNOWN_LIMITATIONS.md` — measured limits and provider caveats.
 - `BENCHMARKS.md` — how quality is measured, with real numbers.
 - `iralens doctor` — a live health check of your installation.

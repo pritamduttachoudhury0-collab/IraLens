@@ -33,8 +33,8 @@ The Internet       ← search engines · pages & PDFs · browser · platforms
   fallback; it is never required and never called unless you configure it.
 - **Works with your own setup.** Local-first: pages are fetched and extracted
   on your machine, session state and caches live in `~/.iralens`, and nothing
-  is sent to the project authors. Optional tools (`yt-dlp`, `gh`, OCR
-  binaries, the browser engine) unlock more capabilities as you install them.
+  is sent to the project authors. `yt-dlp` is installed as a dependency; `gh`
+  and OCR binaries are optional, and the browser engine is bundled.
 - **Safe by default.** An SSRF guard on every URL, redirect-validated
   DNS-pinned fetches, response caps and deadlines, credentials scrubbed from
   errors, and Internet content always flagged as untrusted data — never
@@ -128,18 +128,21 @@ Module-level detail: [ARCHITECTURE.md](ARCHITECTURE.md). Design rationale:
 ```bash
 iralens search "rust headless browser" --limit 5 --json
 iralens search-api "solar cell efficiency" --include-domain nrel.gov --cache bypass --timeout 10
+iralens task "Find five solar panel suppliers shipping to Assam" --json
 iralens open https://github.com/owner/repo          # source-aware open
 iralens read https://example.com --max-chars 8000
-iralens navigate URL && iralens click "a.next" && iralens extract '{"rows[]": "tr"}'
+iralens navigate https://example.com && iralens click "a" && iralens extract '{"links[]": "a"}'
 iralens fetch github search_repos query=cdp limit=5
-iralens sources | doctor | session                  # inventories and health
-iralens mcp                                          # start the MCP server
-iralens serve                                        # HTTP API on 127.0.0.1:8000
+iralens sources                                     # capability catalog
+iralens doctor                                      # per-capability health
+iralens session                                     # session state
+iralens mcp                                         # start the MCP server
+iralens serve                                       # HTTP API on 127.0.0.1:8000
 ```
 
-Every command accepts `--json` (stable exit codes: 0 ok — including an honest
-zero-results answer — 2 caller error, 3 internal error, 4 every search
-engine failed, 130 interrupted).
+Commands that return data accept `--json` (stable exit codes: 0 ok — including
+an honest zero-results answer — 2 caller error, 3 internal error, 4 every
+search engine failed, 130 interrupted).
 
 ### Python
 
@@ -148,10 +151,14 @@ from iralens import IraLens
 
 with IraLens() as lens:
     results = lens.search("distributed consensus", limit=5)
-    page = lens.read(results[0].url)
+    if results:
+        page = lens.read(results[0].url)
+        print(page.content)
     report = lens.research("What efficiency did solar panels reach in 2025?",
                            options={"max_rounds": 2})
     print(report.render_text())
+    task = lens.task("Find five solar panel suppliers shipping to Assam")
+    print(task.status, task.progress)
 ```
 
 ### MCP
@@ -196,8 +203,11 @@ says so.
 <!-- measured:begin -->
 | What | Result | Date | Evidence |
 |---|---|---|---|
+| Integrated offline + local-fixture suite (Python 3.11, local) | **1,310 passed, 15 skipped, 0 failed; 77.47% coverage**. Live tests were not enabled; the skips are not passes. | 2026-12-25 | `python -m pytest -q --cov=iralens --cov-report=term --cov-fail-under=76` |
 | Offline + local-fixture test suite (Python 3.11) | **1187 passed, 1 skipped, 0 failed** in CI (Python 3.10–3.13 matrix, run 49483191337; includes 15 live integration tests in the egress legs). Local offline: 1172 passed, 1 skipped. Coverage floor 76 enforced in CI. | 2026-12-15 | `pytest -q --cov=iralens` in CI `49483191337`; local `pytest -q` |
 | Provider mesh live gate (M1), CI canary — general indexes solo + keyless replacement | **2 of 3 general indexes at solo >= threshold: bing 0.95, mwmbl 0.9833** (canary run 49474942590). Not measured at threshold: duckduckgo 0.0 (captcha wall), mojeek 0.0 (403 wall), marginalia 0.0 (API timeout from CI), stract — lane retired (service defunct, verified 2026-12-15). availability 1.0, quality_dev 0.7714, quality_heldout 0.8167, keyless replacement rate 0.785 (target >= 0.87, not yet met). First mesh-chain run measured mwmbl 0.0 until a real-capture fixture exposed our parser bug (segment-valued title/extract); fixed and re-measured. | 2026-12-15 | `Nightly mesh canary` workflow (label-triggered) runs 49468054838 / 49470422259 / 49474942590; fixtures in `benchmarks/fixtures/captured/` |
+| Provider mesh live gate (M1), scheduled main-branch CI canary | **1 general index at solo >= 0.8: Mwmbl 0.9833**; Bing 0.0, availability 1.0, dev quality 0.7643, held-out quality 0.7833, free-keyless replacement 0.77. The gate failed; it is not a claim about the integrated branch. | 2026-12-24 | [Nightly mesh canary 51563287355](https://github.com/pritamduttachoudhury0-collab/IraLens/actions/runs/51563287355) · `benchmarks/fixtures/captured/` |
+| Task-first 3,000-task synthetic burst (offline harness) | **2,400 finished, 600 intentionally documented-not-found; 3,000/3,000 rule checks passed**. No live paid comparison or sustained browser-free trial; not a replacement or 100% claim. | 2026-12-25 | `python benchmarks/run_task_benchmark.py --self-test --tasks 3000 --concurrency 20 --burst-size 25` · [task benchmark guide](benchmarks/README.md#task-first-finished-task-benchmark) |
 | Recent news, frozen 25-query live set (current code, audit runner) | **4/25 genuine** — 25/25 fresh, so relevance is the failing dimension, never freshness; no row claims the old 20/20 | 2026-12-14 | `python benchmarks/run_recent_news.py` |
 | Offline + local-fixture test suite (Python 3.11, pre-M0 baseline) | **843 passed, 14 skipped, 0 failed** | 2026-10-19 | `tests/` · [error register](docs/audit/ERROR_REGISTER.md) |
 | Offline + local-fixture test suite (Python 3.11, pre-0.3.1 baseline) | **644 passed, 14 skipped, 0 failed** | 2026-10-18 | `tests/` (recorded before the 0.3.1 remediation) |
@@ -297,8 +307,10 @@ endpoints to work around it.
 ## Documentation
 
 [Getting started](docs/getting-started.md) ·
+[Documentation index](docs/README.md) ·
 [Search](docs/search.md) ·
 [Reading pages & documents](docs/reading-pages-and-documents.md) ·
+[Task mode](docs/tasks.md) ·
 [API](docs/api.md) ·
 [Research mode](docs/research.md) ·
 [Security](docs/security.md) ·
@@ -315,6 +327,8 @@ pip install -e ".[dev]"
 python -m pytest -q            # offline by default; live tests require explicit opt-in
 ruff check --select E9,F,B .   # lint gate
 mypy iralens                   # type gate
+python scripts/wall_clock_lint.py
+python scripts/gen_measured_table.py --check
 ```
 
 ### Offline vs. live tests

@@ -19,11 +19,16 @@ import os
 import select as _sel
 import subprocess
 import sys
+import tempfile
 import urllib.request
+
+from iralens.mcp_server import TOOLS
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 PY = sys.executable
 BIN = os.path.join(os.path.dirname(PY), "iralens")
+TASK_HOME = tempfile.TemporaryDirectory(prefix="iralens-interfaces-")
+TASK_ENV = {**os.environ, "IRALENS_HOME": TASK_HOME.name}
 results = []   # (name, verdict) with verdict in {"PASS", "FAIL", "BLOCKED"}
 
 
@@ -51,8 +56,8 @@ def check(name, ok, detail="", live=False):
     print(f"{verdict:7s} {name}{note}", flush=True)
 
 
-def run(args, timeout=300):
-    p = subprocess.run([BIN] + args, capture_output=True, text=True, timeout=timeout)
+def run(args, timeout=300, env=None):
+    p = subprocess.run([BIN] + args, capture_output=True, text=True, timeout=timeout, env=env)
     return p.returncode, p.stdout, p.stderr
 
 
@@ -78,6 +83,12 @@ url = out.strip()
 check("cli install-engine --print-url (manual download URL)",
       rc == 0 and url.startswith("https://github.com/") and " " not in url, url)
 
+rc, out, _ = run(["task", "Find five suppliers shipping to Assam", "--json"], env=TASK_ENV)
+task = json.loads(out) if rc == 0 else {}
+check("cli task clarification (offline)", rc == 0 and task.get("status") == "clarification_needed"
+      and task.get("plan", {}).get("question", {}).get("field") == "product" and not task.get("attempts"),
+      f"status={task.get('status')}")
+
 # ---------------- CLI (live services)
 rc, out, _ = run(["fetch", "github", "search_repos", "query=headless browser", "limit=3", "--json"])
 data = json.loads(out) if rc == 0 else []
@@ -99,7 +110,8 @@ else:
     check("cli exit-code contract: answered query exits 0", rc == 0, f"rc={rc}")
 # Web engines need search-engine access; with no engine installed and no
 # network, a structured all-engines-failed response is the *honest* result.
-engines_answered = any(o["status"] in ("results", "empty") for o in outcomes)
+engines_answered = any(o["status"] in ("results", "empty") and o.get("engine") != "local-index"
+                       and o.get("attempts", 1) > 0 for o in outcomes)
 check("cli search-api reached at least one engine (LIVE)", engines_answered,
       sa.get("summary", ""), live=True)
 
@@ -130,12 +142,14 @@ with IraLens() as h:
     out["research"] = ["ReportJSON", json.loads(json.dumps(rep.to_dict()))["stop_reason"]]
     repos = h.fetch("github", "search_repos", query="headless browser", limit=2)
     out["fetch_github_live"] = ["repos", len(repos)]
+    task = h.task("Find five suppliers shipping to Assam")
+    out["task"] = [task.status, task.plan.question.field if task.plan.question else None, len(task.attempts)]
     ver = h.doctor() if hasattr(h, "doctor") else None
     out["doctor"] = ["dict", len(ver or {})]
 print(json.dumps(out))
 '''
 p = subprocess.run([PY, "-c", py_code], capture_output=True, text=True, timeout=600,
-                   env={**os.environ, "PYTHONPATH": ROOT})
+                   env={**TASK_ENV, "PYTHONPATH": ROOT})
 if p.returncode == 0:
     res = json.loads(p.stdout.strip().splitlines()[-1])
     check("python search() returns List[Artifact] or raises typed error",
@@ -145,6 +159,8 @@ if p.returncode == 0:
           str(res["search_api"]))
     check("python research() returns JSON-serializable report", res["research"][0] == "ReportJSON",
           str(res["research"]))
+    check("python task clarification (offline)", res["task"] == ["clarification_needed", "product", 0],
+          str(res["task"]))
     check("python fetch(github) LIVE", res["fetch_github_live"][1] > 0,
           str(res["fetch_github_live"]), live=True)
 else:
@@ -153,7 +169,7 @@ else:
 # ---------------- MCP over stdio (protocol checks are local)
 
 mcp = subprocess.Popen([BIN, "mcp"], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                       stderr=subprocess.PIPE, text=True, bufsize=1)
+                       stderr=subprocess.PIPE, text=True, bufsize=1, env=TASK_ENV)
 
 
 def rpc(msg, wait=240):
@@ -174,7 +190,9 @@ check("mcp initialize", bool(init and init.get("result", {}).get("serverInfo", {
 rpc({"jsonrpc": "2.0", "method": "notifications/initialized"})
 tl = rpc({"jsonrpc": "2.0", "id": 2, "method": "tools/list"})
 names = [t["name"] for t in tl["result"]["tools"]]
-check("mcp tools/list", len(names) == 49 and {"search", "search_api", "research", "source_fetch", "doctor"} <= set(names),
+expected = {tool["name"] for tool in TOOLS}
+check("mcp tools/list", len(names) == len(expected) and set(names) == expected
+      and {"task", "search", "search_api", "research", "source_fetch", "doctor"} <= set(names),
       f"{len(names)} tools")
 
 
@@ -197,6 +215,10 @@ err, body = call(5, "search_api", {"query": ""})
 check("mcp bad input -> invalid_input", err and body.get("error") == "invalid_input", str(body)[:120])
 err, body = call(6, "doctor", {})
 check("mcp doctor", not err and "sources" in body)
+err, body = call(7, "task", {"request": "Find five suppliers shipping to Assam"})
+check("mcp task clarification (offline)", not err and body.get("status") == "clarification_needed"
+      and body.get("plan", {}).get("question", {}).get("field") == "product" and not body.get("attempts"),
+      f"status={body.get('status')}")
 mcp.stdin.close()
 try:
     mcp.wait(timeout=20)
@@ -205,6 +227,7 @@ except subprocess.TimeoutExpired:
 check("mcp exits cleanly on stdin close", mcp.returncode == 0, f"rc={mcp.returncode}")
 
 # ----------------------------------------------------------------- summary
+TASK_HOME.cleanup()
 passed = sum(1 for _, v in results if v == "PASS")
 failed = [n for n, v in results if v == "FAIL"]
 blocked = [n for n, v in results if v == "BLOCKED"]

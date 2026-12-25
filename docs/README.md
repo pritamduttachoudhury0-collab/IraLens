@@ -8,8 +8,10 @@ start. Each guide below opens with one plain sentence on what it is for.
 | Doc | What it covers |
 |---|---|
 | [Getting started](getting-started.md) | Install, verify, capability status, configuration. |
+| [How it works](../HOW_IT_WORKS.md) | A plain-language overview of search, reading, research and browser behavior. |
 | [Search](search.md) | Engines, filters, ranking, reliability, caching, and the source policy to review before deployment. |
 | [Reading pages and documents](reading-pages-and-documents.md) | The read chain, PDF and scanned-document handling, budgets, and the typed error vocabulary. |
+| [Task mode](tasks.md) | Deliverables, clarification, passage verification, recovery and resumable progress. |
 | [Research mode](research.md) | Bounded research runs with cited statements, provenance, and replay. |
 | [API](api.md) | The single-node HTTP service: native endpoints, Serper compatibility, metrics, limits. |
 | [Security](security.md) | The threat model and guard layers for Internet content in an AI agent. |
@@ -23,6 +25,7 @@ start. Each guide below opens with one plain sentence on what it is for.
 | [DECISIONS.md](../DECISIONS.md) | Design notes — why things are the way they are. |
 | [KNOWN_LIMITATIONS.md](../KNOWN_LIMITATIONS.md) | Every known limit, stated plainly, with dated verification records. |
 | [BENCHMARKS.md](../BENCHMARKS.md) | The frozen acceptance benchmark and every recorded run. |
+| [Benchmark runners](../benchmarks/README.md) | Search and task-first benchmark commands, self-tests and limitations. |
 | [CHANGELOG.md](../CHANGELOG.md) | What changed, release by release. |
 | [Obscura upgrade report](OBSCURA_UPGRADE_REPORT.md) | The v0.2.5 provenance audit, adopted and rejected upstream fixes, and patch ledger for 0.3.5. |
 | [0.3.5 release report](RELEASE_0.3.5_REPORT.md) | Branches integrated, test results, performance, security checks, and limitations for the 0.3.5 release. |

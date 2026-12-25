@@ -1,8 +1,10 @@
 include LICENSE
 include NOTICE
 include README.md
+include HOW_IT_WORKS.md
 include CHANGELOG.md
 include CONTRIBUTING.md
+include CODE_OF_CONDUCT.md
 include ARCHITECTURE.md
 include DECISIONS.md
 include KNOWN_LIMITATIONS.md
@@ -10,7 +12,13 @@ include BENCHMARKS.md
 include SECURITY.md
 recursive-include docs *.md
 include scripts/setup.sh scripts/setup.ps1
+recursive-include scripts *.py
+include benchmarks/*.py benchmarks/*.json benchmarks/*.md benchmarks/FREEZE.sha256
+recursive-include benchmarks/audit3000 *.json *.jsonl *.md *.sha256
+recursive-include benchmarks/holdout *.py *.jsonl *.md
+# Nightly captures and per-run results stay out of release distributions.
+include benchmarks/fixtures/provider_capture.json
+recursive-include tests *.py *.json *.jsonl *.html *.xml *.txt
 recursive-include iralens/_internal/browser_engine *
 prune iralens/_internal/browser_engine/vendor/obscura/target
-recursive-include tests *.py
 global-exclude __pycache__ *.py[cod]

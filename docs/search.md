@@ -39,7 +39,12 @@ The default chain is `bing -> mwmbl -> wikipedia -> semantic-search`:
 - **bing** fetches a public results page over direct HTTP (no key needed).
 - **mwmbl** is a keyless community index and the second default general lane.
 - **wikipedia** uses Wikimedia's official API as a supplemental source, not
-  general web search. No paid key is required for the default chain.
+  general web search. No paid key is required for the default chain. It tries
+  a detected language edition first, then English if no local-edition hits
+  are found. Detection uses Unicode script plus conservative lexical hints
+  for common Latin-script languages; it is still a heuristic. For
+  procedural/statistical/current queries the ranker caps Wikipedia at one
+  result.
 - **duckduckgo**, **marginalia**, and public Brave HTML (`brave-web`) remain
   configurable, but are not defaults: the latest seven nightly captures in
   this checkout recorded DuckDuckGo CAPTCHA responses (7/7), Marginalia
@@ -51,11 +56,6 @@ The default chain is `bing -> mwmbl -> wikipedia -> semantic-search`:
 - **mojeek** and **google-web** are explicit opt-ins, not defaults. Mojeek
   returned 403 in the recorded canary; public Google can challenge shared
   networks. Both have an 8–10 second cap and the shared circuit breaker.
-  It tries a detected language edition first, then English if no local-edition
-  hits are found. Detection uses Unicode script plus conservative lexical
-  hints for common Latin-script languages; it is still a heuristic. For
-  procedural/statistical/current queries the ranker caps Wikipedia at one
-  result.
 - **semantic-search** is the optional `mcporter`/Exa bridge, used only when
   installed.
 - On current-event/news-shaped queries, **GDELT DOC 2.0** is routed before
