@@ -1,0 +1,48 @@
+[
+  {
+    "id": "supplier-assam",
+    "request": "Find five solar panel suppliers shipping to Assam",
+    "kind": "commercial",
+    "expected_status": "complete",
+    "min_verified": 5,
+    "primary": true,
+    "distinct_candidates": 5,
+    "forbidden_evidence_domains": ["indiamart.com", "tradeindia.com"]
+  },
+  {
+    "id": "arxiv-exact",
+    "request": "What does arXiv:1706.03762 say?",
+    "kind": "research",
+    "expected_status": "complete",
+    "exact_identifier": "1706.03762",
+    "primary_domains": ["arxiv.org"],
+    "passage_required": true
+  },
+  {
+    "id": "airport-guwahati",
+    "request": "What is the IATA code for Guwahati airport?",
+    "kind": "research",
+    "expected_status": "complete",
+    "expected_passage": "GAU",
+    "primary_domains": ["aai.aero"],
+    "passage_required": true
+  },
+  {
+    "id": "monitor-github",
+    "request": "Monitor releases from https://github.com/python/cpython",
+    "kind": "monitoring",
+    "expected_status": "complete",
+    "primary_domains": ["github.com"],
+    "dated": true,
+    "passage_required": true
+  },
+  {
+    "id": "documented-not-found",
+    "request": "What is the sentinel value in this document?",
+    "context": {"url": "https://missing.example/document", "expected": "sentinel value"},
+    "kind": "general",
+    "expected_status": "could_not_verify",
+    "required_attempts": ["primary", "independent", "archive"],
+    "passage_required": false
+  }
+]

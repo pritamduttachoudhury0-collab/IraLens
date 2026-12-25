@@ -36,6 +36,17 @@ def _subject(query: str) -> str:
     return subject.strip() or query.strip()
 
 
+def exact_identifier(query: str) -> str:
+    """Return an explicit arXiv identifier; never broaden it to a title search."""
+    text = (query or "").strip()
+    match = re.search(r"(?:arxiv\.org/(?:abs|pdf|html)/|\barxiv\s*[:/]?\s*)(\d{4}\.\d{4,5}(?:v\d+)?|[a-z][a-z.-]*(?:\.[A-Z]{2})?/\d{7}(?:v\d+)?)(?:\.pdf)?\b", text, re.IGNORECASE)
+    if match:
+        return match.group(1)
+    if re.fullmatch(r"(?:\d{4}\.\d{4,5}|[a-z][a-z.-]*(?:\.[A-Z]{2})?/\d{7})(?:v\d+)?", text, re.IGNORECASE):
+        return text
+    return ""
+
+
 def _search_expression(query: str) -> str:
     """Build a conservative arXiv expression from the subject, not request noise."""
     subject = _subject(query)
@@ -115,7 +126,8 @@ class ArxivBackend(SearchBackend):
         except (TypeError, ValueError):
             timeout = 20
         max_results = min(max(1, limit * 2), 50)
-        params = urllib.parse.urlencode({
+        identifier = exact_identifier(query)
+        params = urllib.parse.urlencode({"id_list": identifier, "max_results": 1} if identifier else {
             "search_query": _search_expression(query),
             "start": max(0, int(offset)),
             "max_results": max_results,
@@ -135,4 +147,10 @@ class ArxivBackend(SearchBackend):
         except Exception as exc:
             raise SourceUnavailableError("arXiv search request failed",
                                          detail=type(exc).__name__) from exc
-        return parse_arxiv_feed(text, query, limit * 2)
+        hits = parse_arxiv_feed(text, query, limit * 2)
+        if identifier:
+            base = re.sub(r"v\d+$", "", identifier, flags=re.IGNORECASE).casefold()
+            hits = [hit for hit in hits if re.search(rf"/(?:abs|pdf|html)/{re.escape(base)}(?:v\d+)?(?:/|$)", hit.url, re.IGNORECASE)]
+            if re.search(r"v\d+$", identifier, re.IGNORECASE):
+                hits = [hit for hit in hits if hit.url.rstrip("/").casefold().endswith(identifier.casefold())]
+        return hits

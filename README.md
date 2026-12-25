@@ -13,7 +13,9 @@ API, and one MCP server, with one data model, one session state store behind
 it all, one error taxonomy, and no inventiveness: when something cannot be
 done or has not been verified, IraLens says so instead of papering over it.
 A deterministic research layer on top plans queries, reads sources, and
-produces cited reports with no model required.
+produces cited reports with no model required. Task mode sits above search:
+it turns requests into deliverables, asks one clarification when needed,
+and verifies requirements from read source passages.
 
 ```
 AI agent
@@ -59,6 +61,7 @@ check. `doctor` shows exactly what is available on your machine. Then:
 iralens search "solar cell efficiency" --limit 5
 iralens read "https://arxiv.org/pdf/1706.03762"
 iralens research "What efficiency did solar panels reach in 2025?" --rounds 2
+iralens task "Find five solar panel suppliers shipping to Assam" --json
 ```
 
 Windows setup is provided (`scripts/setup.ps1`) and is untested. The
@@ -84,8 +87,9 @@ repository, but the upload needs the project's PyPI account
 | **Page reading** | Any URL through specialized readers → fast local static extraction → local browser fallback for JS-heavy pages, with typed errors (`http_403`, `soft_404`, `antibot_challenge`, …) that say exactly what happened. A dead page may be answered by its **Wayback Machine** snapshot — always labelled `archive:wayback` with the capture date; walls are never archived around. |
 | **Documents** | PDF text extraction with ligature/hyphen normalization and a 20 MB cap; scanned PDFs get automatic **local** OCR when `pdftoppm` + `tesseract` are installed — never uploaded. |
 | **Browser** | Integrated native browser engine (`iralens._internal.browser_engine`, V8 + HTML5 DOM): navigate, snapshot, click, fill, extract, evaluate JS, tabs, RFC 6265 cookies, storage state. Bundled out of the box with zero runtime binary downloads; optional stealth tier (one coherent browser identity, off by default); stdio-only control. Human handoff is on by default (`handoff=ask`); it pauses CAPTCHA/bot checks for an operator and refetches in the same session before reporting success. Use `handoff=off` to disable it. |
-| **API** | Single-node HTTP service (`iralens serve`): native `/v1/search` and `/v1/read`, a Serper-compatible `/search` for a base-URL swap, authenticated metrics, mandatory token on non-loopback binds. |
+| **API** | Single-node HTTP service (`iralens serve`): native `/v1/search`, `/v1/tasks` and `/v1/read`, a Serper-compatible `/search` for a base-URL swap, authenticated metrics, mandatory token on non-loopback binds. |
 | **Research mode** | Bounded multi-round runs that plan queries, read top sources, flag possible contradictions, and return cited statements with a provenance graph and a replayable trace — deterministic by default. |
+| **Task mode** | Above search: deliverables, clarification, exact entity resolution, authoritative passage verification, recovery, and resumable partial outcomes. Five names are not five verified suppliers shipping to Assam. Browser-free by default; see [docs/tasks.md](docs/tasks.md). |
 | **Safety** | SSRF guards on every URL and inside the engine, DNS-pinned fetches, content-injection flags that demote but never silently drop, credentials in owner-only config scrubbed from all output. |
 
 Specialized sources — GitHub, YouTube, RSS, V2EX, plus Twitter/X, Reddit,
@@ -103,6 +107,7 @@ multi-backend fallbacks. Per-capability status:
                     │  search: keyless engines, fallback, dedup, │
                     │  ranking, filters, persistent circuit state│
                     │  read: static → PDF/OCR → browser render   │
+                    │  task: deliverable → evidence → verification│
                     │  research: planner → evidence → citations  │
                     │  guards: SSRF · DNS pinning · injection    │
                     │  flags · budget caps · credential hygiene  │
@@ -155,7 +160,7 @@ with IraLens() as lens:
 { "mcpServers": { "iralens": { "command": "iralens", "args": ["mcp"] } } }
 ```
 
-49 tools (`search`, `search_api`, `research`, `read`, `open`, `navigate`,
+54 tools (`search`, `search_api`, `task`, `research`, `read`, `open`, `navigate`,
 `source_fetch`, `doctor`, …) over stdio; tool errors are typed JSON.
 
 ### HTTP API and the paid-style swap

@@ -95,6 +95,21 @@ modules. Their parsers, bounds, routing and failure paths are covered offline
     fingerprint and a 200 status may be reported as unconfident rather than
     blocked.
 
+## Task-mode verification
+
+Task mode checks required claims against read source passages; it does not let
+a customer model certify them. Its deterministic matching cannot prove complex
+natural-language entailment or fact truth beyond the evidence it can locate.
+It reports `not_found`, `blocked`, `failed`, `timeout`, and conflicts separately;
+not finding a claim is never proof of nonexistence. The current five-case
+synthetic benchmark is a harness self-test, not a live quality measurement.
+It separates rule adherence from finished-task completion: the documented
+not-found case passes its honesty rule but remains incomplete. An offline
+3,000-task burst self-test passed 3,000 rule checks (2,400 finished; 600 expected
+not-found); it is not a live trial. No paid-provider finished-task comparison
+or sustained live browser-free thousands-per-day trial has been run; no
+replacement or 100% claim is made.
+
 ## Research quality
 
 6. **Claims are heuristic.** Claims are whole sentences that share a term

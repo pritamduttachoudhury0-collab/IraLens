@@ -41,6 +41,9 @@ def _tool(name: str, description: str, properties: Dict[str, Any], required: Opt
 
 TOOLS: List[Dict[str, Any]] = [
     # ------------------------------------------------------------- retrieval
+    _tool("task", "Task mode above search: resolve the exact entity, ask one clarification when it changes the answer, discover candidates, and verify each required claim from read source passages. Returns a deliverable, requirements, evidence, conflicts, attempts, and a resumable task_id. Use action=status|continue|accept_partial with task_id; wait=false returns progress while work continues in this MCP process. Browser is optional and off by default.",
+          {"request": _STR, "options": _OBJ, "task_id": _STR, "action": {**_STR, "enum": ["run", "status", "continue", "accept_partial"]},
+           "answer": _STR, "wait": _BOOL}, []),
     _tool("search", "Search the open web. Returns ranked results as artifacts with title, url, snippet, and provenance.",
           {"query": _STR, "limit": _INT, "backend": {**_STR, "description": "optional: semantic-search | browser-search"}},
           ["query"]),
@@ -115,7 +118,7 @@ TOOLS: List[Dict[str, Any]] = [
 
 #: Tools whose results are Internet-sourced content → tagged untrusted.
 _UNTRUSTED_TOOLS = {
-    "search", "search_api", "research", "open", "read", "scrape", "source_fetch", "snapshot", "page_markdown",
+    "task", "search", "search_api", "research", "open", "read", "scrape", "source_fetch", "snapshot", "page_markdown",
     "find_in_page", "extract", "links", "interactive_elements", "forms_detect",
     "network_log", "console_log",
 }
@@ -210,6 +213,9 @@ class MCPServer:
     def dispatch(self, name: str, args: Dict[str, Any]) -> Any:
         hil = self.hil
         handlers = {
+            "task": lambda: hil.task(args.get("request", ""), options=args.get("options") or {}, task_id=args.get("task_id", ""),
+                                     action=args.get("action", "run"), answer=args.get("answer", ""),
+                                     wait=args.get("wait", True)).to_dict(),
             "search": lambda: hil.search(args["query"], limit=int(args.get("limit") or 8),
                                          backend=str(args.get("backend") or "")),
             "research": lambda: hil.research(args["question"], options=args.get("options") or {},

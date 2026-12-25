@@ -120,6 +120,48 @@ one provider or one run. Obtain permission for the provider comparison, run the
 same frozen 200 queries on both systems, and document cost/quotas before
 interpreting a match percentage.
 
+## Task-first finished-task benchmark
+
+This is separate from the frozen search benchmark: it measures completion of
+an explicit deliverable, not presence of a top-five URL. `task_cases.json` is
+an initial five-case corpus (Assam shipping eligibility, exact arXiv, exact
+airport, dated GitHub releases, and a not-found negative); expand and freeze a
+representative workload with agreed gold evidence before a launch decision.
+
+```bash
+# offline harness self-test, never a replacement measurement
+.venv/bin/python benchmarks/run_task_benchmark.py --self-test --tasks 100 --out /tmp/task-self-test.json
+# live: at least two separately keyed paid providers; same downstream agent and evidence rules
+.venv/bin/python benchmarks/run_task_benchmark.py --compare --providers brave,tavily --seconds 15
+# live: a sustained browser-free 24-hour 3,000-task trial, with bursts and injected failures
+.venv/bin/python benchmarks/run_task_benchmark.py --trial --tasks 3000 --duration 86400 --burst-size 25 --concurrency 20 --inject-failures
+```
+
+Use `IRALENS_BENCHMARK_BRAVE_KEY`, `IRALENS_BENCHMARK_TAVILY_KEY`,
+`IRALENS_BENCHMARK_SERPER_KEY`, or `IRALENS_BENCHMARK_GOOGLE_CSE_KEY`;
+`SEARCH_API_REFERENCE_KEY` is a fallback for a single shared key. Google CSE
+also requires `SEARCH_API_REFERENCE_CX`. `--compare --trial` runs both gates in
+one command. The harness never enables a browser and never uses a synthetic
+run for a replacement claim. The comparison uses the same `TaskRunner`, local
+reader, evidence rules and query/read/time budgets for IraLens and each paid
+provider; paid API search results are passed to that same downstream agent.
+Provider credentials and raw bodies are not written to output.
+
+The JSON reports finished/failed task counts, completion rate, failed IDs and
+failure reasons, browser use, synthetic/live mode and replacement decision.
+`rules_passed` is separate from `finished`: the initial documented-not-found
+case can pass its honesty rule while remaining incomplete, and it is never
+counted as a finished task for a replacement claim. A 100% claim requires a live comparison against at least two paid providers,
+IraLens completion of that measured comparison workload, and at least 1,000
+browser-free tasks/day over 24 hours with zero failures. No live results or
+replacement claim are supplied by this harness implementation; the initial
+five synthetic cases are not representative of production traffic. An offline
+3,000-task burst self-test exercised 2,400 finished tasks and 600 expected
+not-found cases; all 3,000 rule checks passed and 434 duplicate lookups were
+merged. That is harness validation only, not live completion or replacement
+evidence. Browser or human verification can never rescue a browser-free
+launch score.
+
 ## Rules for changing this directory
 
 1. Do not edit `queries.json` / `urls.json` to raise a score. If a label is

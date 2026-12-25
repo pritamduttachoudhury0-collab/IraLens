@@ -25,6 +25,9 @@ from .search.schema import SearchFilters, SearchOptions, SearchResponse
 
 if TYPE_CHECKING:  # pragma: no cover
     from .research.schema import ResearchReport
+    from .tasks.runner import TaskRunner
+    from .tasks.schema import TaskOptions, TaskReport
+    from .tasks.service import TaskService
 from .security import normalize_public_http_url, public_message
 from .session import Session
 from .sources import ALL_SOURCES, get_source, route_url
@@ -125,6 +128,9 @@ class IraLens:
         self._handoff_operations: Dict[str, _HandoffOperation] = {}
         self._handoff_lock = threading.RLock()
         self._context = Context(self.config, self.session, self._engine_handle, self._context_handoff)
+        self._task_service: Optional[TaskService] = None
+        self._task_base_factory: Optional[Callable[[], TaskRunner]] = None
+        self._task_hook_factory: Optional[Callable[[], TaskRunner]] = None
 
     # ------------------------------------------------------------------ core
     def _engine_handle(self) -> BrowserEngine:
@@ -467,6 +473,69 @@ class IraLens:
         for src in report.sources:
             self.session.record_discovery(src["url"], title=src["title"], source="web-search",
                                           found_via=f"research:{question}")
+        return report
+
+    def task(self, request: str = "", options: Optional[Union[Dict[str, Any], "TaskOptions"]] = None, *,
+             task_id: str = "", action: str = "run", answer: str = "", wait: bool = True, start: bool = True,
+             planner: Optional[Callable[[str, Dict[str, Any]], Any]] = None,
+             summarizer: Optional[Callable[[Any], str]] = None,
+             on_progress: Optional[Callable[[Any], None]] = None) -> "TaskReport":
+        """Task-first Internet access: resolve, discover, verify, and persist progress.
+
+        The optional planner/summarizer can propose structure or wording only;
+        verification is always computed from read source passages by IraLens.
+        """
+        from .tasks.schema import TaskOptions
+        from .tasks.service import TaskService
+
+        opts = options if isinstance(options, TaskOptions) else TaskOptions.build(options)
+        if not isinstance(wait, bool):
+            raise errors.InvalidInputError("wait must be a boolean")
+        if self._task_service is None:
+            from .tasks.runner import TaskRunner
+            from .tasks.store import TaskStore
+
+            def search(query: str, *, engines=(), filters=None, limit=8, timeout_seconds=None, cache=True):
+                from .search.schema import SearchOptions
+                return self.search_api(query, filters=filters or {}, options=SearchOptions(
+                    max_results=limit, engines=tuple(engines), reformulate=False,
+                    timeout_seconds=timeout_seconds, cache="use" if cache else "bypass"))
+
+            def reader(url: str, *, mode="static", max_chars=12000):
+                if mode == "auto":
+                    return self.open(url, mode="auto", max_chars=max_chars, handoff="off")
+                return self.read(url, mode="static", max_chars=max_chars, handoff="off")
+
+            def archive(url: str, *, timeout=8.0):
+                from .search.providers.adapters.wayback import find_snapshot
+                return find_snapshot(url, timeout=max(1, int(timeout)))
+
+            store = TaskStore()
+            self._task_base_factory = lambda: TaskRunner(search, reader, store=store, archive=archive)
+            self._task_service = TaskService(self._task_base_factory, store=store)
+        if summarizer is not None or on_progress is not None:
+            # A caller can supply a new summary/progress hook without changing
+            # the shared task store or the in-flight request registry.
+            previous = self._task_base_factory if self._task_service.runner_factory is self._task_hook_factory else self._task_service.runner_factory
+            if previous is None:
+                previous = self._task_service.runner_factory
+            factory = previous
+            def with_hooks():
+                runner = factory()
+                if summarizer is not None:
+                    runner.summarizer = summarizer
+                if on_progress is not None:
+                    runner.on_progress = on_progress
+                return runner
+            self._task_hook_factory = with_hooks
+            self._task_service.runner_factory = with_hooks
+        elif self._task_hook_factory is not None and self._task_service.runner_factory is self._task_hook_factory:
+            if self._task_base_factory is not None:
+                self._task_service.runner_factory = self._task_base_factory
+            self._task_hook_factory = None
+        report = self._task_service.task(request, opts, task_id=task_id, action=action, answer=answer, wait=wait, planner=planner, start=start)
+        if request:
+            self.session.last_query = request
         return report
 
     def _search_engine(self):
