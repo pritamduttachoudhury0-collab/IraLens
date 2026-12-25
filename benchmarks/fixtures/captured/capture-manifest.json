@@ -1035,6 +1035,83 @@
       "sha256": "ad5ce100a9b88ed6342c05f0ac3f849b5350819f669de7682dae1ab4779af755",
       "ok": false,
       "captured_at": "2026-12-24T10:14:22.670028+00:00"
+    },
+    {
+      "file": "bing/20261225T102336Z.json",
+      "lane": "bing",
+      "sha256": "f7fd503cadf66b4feae1d9566a61587143afcbcfd084224c723541ff3f7210a1",
+      "ok": true,
+      "captured_at": "2026-12-25T10:23:36.694086+00:00"
+    },
+    {
+      "file": "mwmbl/20261225T102337Z.json",
+      "lane": "mwmbl",
+      "sha256": "a046648e70945b5a05f7c19473218e477e9b8b437a5ad14cadc35aa8557a4e82",
+      "ok": true,
+      "captured_at": "2026-12-25T10:23:37.649978+00:00"
+    },
+    {
+      "file": "brave-web/20261225T102337Z.json",
+      "lane": "brave-web",
+      "sha256": "a9a36f86fae3d6c7d7364c610b468ca87655871eab5ea4ff75668f0c7800b402",
+      "ok": false,
+      "captured_at": "2026-12-25T10:23:37.691565+00:00"
+    },
+    {
+      "file": "marginalia/20261225T102338Z.json",
+      "lane": "marginalia",
+      "sha256": "871883be4c4d065b578853b43e1beac529b526d62b481089c2050c488eb80fce",
+      "ok": false,
+      "captured_at": "2026-12-25T10:23:38.405485+00:00"
+    },
+    {
+      "file": "duckduckgo/20261225T102338Z.json",
+      "lane": "duckduckgo",
+      "sha256": "ab2c5f072ebd44ec0d45e30636bb8dad3e2324e79077aac0ed0a06ce598793c9",
+      "ok": false,
+      "captured_at": "2026-12-25T10:23:38.495724+00:00"
+    },
+    {
+      "file": "mojeek/20261225T102339Z.json",
+      "lane": "mojeek",
+      "sha256": "dc68ce858662fd815ea69194f5b3d4b00f4a02964925b126d14222ea63cef81d",
+      "ok": false,
+      "captured_at": "2026-12-25T10:23:39.165155+00:00"
+    },
+    {
+      "file": "google-web/20261225T102339Z.json",
+      "lane": "google-web",
+      "sha256": "71715c42816fb1282f96cc0cc93fd260304c1d7c3182cfc01017da7aaf1f1449",
+      "ok": false,
+      "captured_at": "2026-12-25T10:23:39.271957+00:00"
+    },
+    {
+      "file": "common-crawl/20261225T102347Z.json",
+      "lane": "common-crawl",
+      "sha256": "8e0925c04d867cada7fb694e1e708d65beaeeeb2e6d9b8becdaa3da4b41f783a",
+      "ok": true,
+      "captured_at": "2026-12-25T10:23:47.057259+00:00"
+    },
+    {
+      "file": "brave/20261225T102347Z.json",
+      "lane": "brave",
+      "sha256": "fbc91146057c24a03fdc7a465414eb94f8388f7d83eed82cab5aa089ebbdd32b",
+      "ok": false,
+      "captured_at": "2026-12-25T10:23:47.057927+00:00"
+    },
+    {
+      "file": "tavily/20261225T102347Z.json",
+      "lane": "tavily",
+      "sha256": "cbe12757518c86e52029c8d97ac862f20e7d5dcfee1acad78a08e9b26ec50048",
+      "ok": false,
+      "captured_at": "2026-12-25T10:23:47.058234+00:00"
+    },
+    {
+      "file": "google-pse/20261225T102347Z.json",
+      "lane": "google-pse",
+      "sha256": "6247ecaa415de3a832614a27c919fd9e08fbf5cb171c5a44ac7d49b89ebf13df",
+      "ok": false,
+      "captured_at": "2026-12-25T10:23:47.058535+00:00"
     }
   ]
 }
