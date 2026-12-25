@@ -6,7 +6,7 @@ readme = "README.md"
 license = "Apache-2.0"
 license-files = ["LICENSE", "NOTICE"]
 requires-python = ">=3.10"
-keywords = ["ai-agent", "internet-access", "browser", "web-search", "mcp", "scraping"]
+keywords = ["ai-agent", "internet-access", "browser", "web-search", "mcp", "scraping", "research", "evidence"]
 classifiers = [
     "Development Status :: 4 - Beta",
     "Programming Language :: Python :: 3",
@@ -34,6 +34,13 @@ dependencies = [
     # Challenge handoff captures a real page/DOM PNG without a GPU or download.
     "pillow>=10.1",
 ]
+
+[project.urls]
+Homepage = "https://github.com/pritamduttachoudhury0-collab/IraLens"
+Documentation = "https://github.com/pritamduttachoudhury0-collab/IraLens/tree/main/docs"
+Source = "https://github.com/pritamduttachoudhury0-collab/IraLens"
+Issues = "https://github.com/pritamduttachoudhury0-collab/IraLens/issues"
+Changelog = "https://github.com/pritamduttachoudhury0-collab/IraLens/blob/main/CHANGELOG.md"
 
 [project.optional-dependencies]
 dev = ["pytest>=8.0", "ruff>=0.5", "mypy>=1.10", "pytest-cov>=5.0"]

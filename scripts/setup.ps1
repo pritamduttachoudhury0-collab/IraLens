@@ -12,18 +12,21 @@ Set-Location (Join-Path $PSScriptRoot "..")
 $VenvDir = if ($env:VENV_DIR) { $env:VENV_DIR } else { ".venv" }
 
 $python = $null
+$pythonArgs = @()
 foreach ($candidate in @("py -3", "python", "python3")) {
     try {
         $parts = $candidate -split " "
-        $ok = & $parts[0] $parts[1..($parts.Length - 1)] -c "import sys; sys.exit(0 if sys.version_info >= (3, 10) else 1)" 2>$null
-        if ($LASTEXITCODE -eq 0) { $python = $parts; break }
+        $pythonArgs = @()
+        if ($parts.Length -gt 1) { $pythonArgs = @($parts[1..($parts.Length - 1)]) }
+        $ok = & $parts[0] @pythonArgs -c "import sys; sys.exit(0 if sys.version_info >= (3, 10) else 1)" 2>$null
+        if ($LASTEXITCODE -eq 0) { $python = @($parts); break }
     } catch { }
 }
 if (-not $python) { throw "Python 3.10 or newer is required (install from python.org or the Microsoft Store)." }
 
 if (-not (Test-Path "$VenvDir\Scripts\python.exe")) {
     Write-Host "==> creating virtualenv in $VenvDir"
-    & $python[0] $python[1..($python.Length - 1)] -m venv $VenvDir
+    & $python[0] @pythonArgs -m venv $VenvDir
 }
 
 $target = if ($NoDev) { "." } else { ".[dev]" }
@@ -43,4 +46,4 @@ Write-Host "doctor: ok"
 Write-Host ""
 Write-Host "Setup complete. Activate with: $VenvDir\Scripts\Activate.ps1"
 Write-Host "Try it:  iralens search `"solar panel efficiency`""
-Write-Host "Browser engine (optional): iralens install-engine"
+Write-Host "Browser engine: bundled; optional native download: iralens install-engine"

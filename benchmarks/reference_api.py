@@ -39,7 +39,7 @@ DEFAULT_PROVIDERS = {
 
 
 def _request(provider: str, url: str, key: str, query: str, count: int,
-             cx: str = "") -> Tuple[int, Any]:
+             cx: str = "", *, timeout: float = 20) -> Tuple[int, Any]:
     if provider == "brave":
         request = urllib.request.Request(
             f"{url}?{urllib.parse.urlencode({'q': query, 'count': count})}",
@@ -65,7 +65,7 @@ def _request(provider: str, url: str, key: str, query: str, count: int,
             headers={"Accept": "application/json", "User-Agent": "iralens-benchmark/1"})
     with safe_urlopen(
         request.full_url,
-        timeout=20,
+        timeout=max(0.001, timeout),
         headers=dict(request.header_items()),
         data=cast(bytes | None, request.data),
         same_origin_redirects=True,

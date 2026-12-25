@@ -29,6 +29,13 @@ _USER_AGENT = "IraLens/0.3 (https://github.com/pritamduttachoudhury0-collab/IraL
 _MAX_RESPONSE_BYTES = 3 * 1024 * 1024
 
 
+def exact_doi(query: str) -> str:
+    """Return an explicit DOI; exact lookup must not become a fuzzy title query."""
+    text = (query or "").strip()
+    match = re.search(r"\b10\.\d{4,9}/[-._;()/:A-Z0-9]+", text, re.IGNORECASE)
+    return match.group(0).rstrip(".,;:") if match else ""
+
+
 def _plain_text(value: Any, limit: int = 1000) -> str:
     text = html.unescape(str(value or ""))
     text = re.sub(r"<[^>]*>", " ", text)
@@ -125,6 +132,7 @@ class CrossrefBackend(SearchBackend):
         except (TypeError, ValueError):
             timeout = 20
         rows = min(max(1, limit * 2), 50)
+        identifier = exact_doi(query)
         params = urllib.parse.urlencode({
             "query.bibliographic": search_query,
             "rows": rows,
@@ -134,8 +142,9 @@ class CrossrefBackend(SearchBackend):
         HOST_RATE_LIMITER.set_interval(_HOST, 1.0)
         HOST_RATE_LIMITER.wait(_HOST)
         try:
+            endpoint = f"{ENDPOINT}/{urllib.parse.quote(identifier, safe='/()')}" if identifier else f"{ENDPOINT}?{params}"
             text = fetch_url_text(
-                f"{ENDPOINT}?{params}", timeout=timeout, max_bytes=_MAX_RESPONSE_BYTES,
+                endpoint, timeout=timeout, max_bytes=_MAX_RESPONSE_BYTES,
                 headers={"Accept": "application/json", "User-Agent": _USER_AGENT},
             )
             payload = json.loads(text)
@@ -150,4 +159,9 @@ class CrossrefBackend(SearchBackend):
         if not isinstance(payload, dict) or not isinstance(payload.get("message"), dict):
             raise SourceUnavailableError("Crossref returned an invalid response",
                                          detail="invalid_json_shape")
+        if identifier and isinstance(payload.get("message"), dict) and "items" not in payload["message"]:
+            item = payload["message"]
+            if str(item.get("DOI", "")).casefold() != identifier.casefold():
+                return []
+            payload = {"message": {"items": [item]}}
         return parse_crossref_payload(payload, query, limit * 2)

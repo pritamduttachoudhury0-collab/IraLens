@@ -64,6 +64,8 @@ success; no automatic bypass is performed.
 | `GET /health` (also `/healthz`, `/v1/health`) | no | Liveness only; `200` means the HTTP process responds, not that upstream search is healthy. |
 | `POST /v1/search` | yes when configured | Native `SearchResponse`, including per-engine outcomes, fallback reasons, ranking, filters, cache state, and security flags. |
 | `GET /v1/search?q=...&count=5` | yes when configured | Native search response; useful for simple clients. |
+| `POST /v1/tasks` | yes when configured | Task-first deliverable, clarification, verification, and optional asynchronous progress. `202` when running. |
+| `GET /v1/tasks/{task_id}` | yes when configured | Poll a task; returns the latest persisted snapshot without starting more work. |
 | `POST /search` | yes when configured | Serper-shaped basic web-search request/response for a simple base-URL swap. It returns `organic` entries plus an `iralens` diagnostics object; it is not a complete replacement for every Serper product (news, images, maps, etc.). |
 | `GET /search?q=...&num=5` | yes when configured | Same compatibility shape. |
 | `POST /v1/read` | yes when configured | Read a public URL locally and return an `Artifact`. SSRF protections still apply. |
@@ -124,6 +126,15 @@ A dead page read may be recovered from the Wayback Machine: the artifact then
 carries `retrieval_method: "archive:wayback"` and the capture timestamp in
 `metadata.archive` — see [Reading pages and
 documents](reading-pages-and-documents.md).
+
+## Task mode
+
+`POST /v1/tasks` accepts `request`, `options`, `task_id`, `action` (`status`,
+`continue`, `accept_partial`), `answer`, and `wait` (default true). The task
+returns a deliverable, requirements, verified evidence, attempts, conflicts,
+and a `task_id`. It may return `clarification_needed` before searching, `running`
+with HTTP `202`, `partial`, `accepted_partial`, `could_not_verify`, or `complete`.
+Read [Task mode](tasks.md) for completion semantics and browser-free defaults.
 
 ## Limits and operations
 

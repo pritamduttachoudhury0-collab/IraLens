@@ -4,6 +4,14 @@ All notable changes to this project are documented here, newest first.
 
 ## Unreleased
 
+- Task-first mode above search, exposed through Python, CLI, MCP and HTTP.
+  It plans deliverables, asks for missing entities when needed, verifies
+  requirements from read passages, recovers through independent routes and
+  archives, and reports resumable partial or unverifiable work.
+- Search reliability: retain the original query and subject-anchored follow-ups;
+  add official technical documentation variants and action evidence; demote
+  verified off-topic news; reject weak local-index matches. Repeatedly blocked
+  public HTML lanes remain configurable but are not defaults.
 - Human verification handoff is on by default (`handoff=ask`; `on` is an alias)
   across Python, CLI, MCP and HTTP. Set `handoff=off` to disable it. A durable
   owner-only store carries public status and a one-use private answer signal;

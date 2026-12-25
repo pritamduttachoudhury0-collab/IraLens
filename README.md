@@ -13,7 +13,9 @@ API, and one MCP server, with one data model, one session state store behind
 it all, one error taxonomy, and no inventiveness: when something cannot be
 done or has not been verified, IraLens says so instead of papering over it.
 A deterministic research layer on top plans queries, reads sources, and
-produces cited reports with no model required.
+produces cited reports with no model required. Task mode sits above search:
+it turns requests into deliverables, asks one clarification when needed,
+and verifies requirements from read source passages.
 
 ```
 AI agent
@@ -31,8 +33,8 @@ The Internet       ← search engines · pages & PDFs · browser · platforms
   fallback; it is never required and never called unless you configure it.
 - **Works with your own setup.** Local-first: pages are fetched and extracted
   on your machine, session state and caches live in `~/.iralens`, and nothing
-  is sent to the project authors. Optional tools (`yt-dlp`, `gh`, OCR
-  binaries, the browser engine) unlock more capabilities as you install them.
+  is sent to the project authors. `yt-dlp` is installed as a dependency; `gh`
+  and OCR binaries are optional, and the browser engine is bundled.
 - **Safe by default.** An SSRF guard on every URL, redirect-validated
   DNS-pinned fetches, response caps and deadlines, credentials scrubbed from
   errors, and Internet content always flagged as untrusted data — never
@@ -59,6 +61,7 @@ check. `doctor` shows exactly what is available on your machine. Then:
 iralens search "solar cell efficiency" --limit 5
 iralens read "https://arxiv.org/pdf/1706.03762"
 iralens research "What efficiency did solar panels reach in 2025?" --rounds 2
+iralens task "Find five solar panel suppliers shipping to Assam" --json
 ```
 
 Windows setup is provided (`scripts/setup.ps1`) and is untested. The
@@ -79,13 +82,14 @@ repository, but the upload needs the project's PyPI account
 
 | Feature | What you get |
 |---|---|
-| **Search** | Keyless defaults: Bing, Mwmbl, Brave public HTML, Marginalia, DuckDuckGo and Wikipedia. Mojeek and Google public HTML are explicit opt-ins; a private SearXNG is inserted only when configured. The provider mesh also supports Common Crawl (`site:`) and optional keyed free tiers (Brave, Tavily, Google PSE). Search reports per-provider attempts, failures, final contributions and shared-budget exhaustion; no paid key is required. Intent-routed news and specialist APIs, adaptive query forms, dedup and explainable ranking remain available. Live coverage is network-dependent and unverified for the new public lanes; see `KNOWN_LIMITATIONS.md`. |
+| **Search** | Keyless defaults: Bing and Mwmbl, with Wikipedia as a supplemental source. Brave public HTML, Marginalia, DuckDuckGo, Mojeek and Google public HTML remain configurable opt-ins; recent nightly captures repeatedly saw CAPTCHA, rate-limit or timeout responses from the first three on the CI network, so they are not dependable defaults. A private SearXNG is inserted only when configured. The mesh also supports Common Crawl (`site:`) and optional keyed free tiers (Brave, Tavily, Google PSE). Search reports per-provider attempts, failures, final contributions and shared-budget exhaustion; no paid key is required. Intent-routed news and specialist APIs, adaptive query forms, dedup and explainable ranking remain available. Availability depends on network and provider policy; see `KNOWN_LIMITATIONS.md`. |
 | **News** | News-shaped queries route Bing/Google News RSS, curated publisher feeds and GDELT; results carry real publication dates (kept apart from revision, index-seen and retrieval dates), are page-verified where possible, and are grouped into **stories** with an event timeline and coverage-trend signals. Archive questions ("in 2019", "between 2019 and 2021") route to **publisher sitemaps** instead of recent-only indexes. Regional queries reach local outlets directly — e.g. Assam and Northeast India. A site demanding human verification is reported as `verification_required`, never bypassed. Live relevance measured at **4/25 genuine** on the frozen 25-query set (2026-12-14, freshness 25/25 — relevance is the open dimension); see the measured table and `KNOWN_LIMITATIONS.md`. |
 | **Page reading** | Any URL through specialized readers → fast local static extraction → local browser fallback for JS-heavy pages, with typed errors (`http_403`, `soft_404`, `antibot_challenge`, …) that say exactly what happened. A dead page may be answered by its **Wayback Machine** snapshot — always labelled `archive:wayback` with the capture date; walls are never archived around. |
 | **Documents** | PDF text extraction with ligature/hyphen normalization and a 20 MB cap; scanned PDFs get automatic **local** OCR when `pdftoppm` + `tesseract` are installed — never uploaded. |
 | **Browser** | Integrated native browser engine (`iralens._internal.browser_engine`, V8 + HTML5 DOM): navigate, snapshot, click, fill, extract, evaluate JS, tabs, RFC 6265 cookies, storage state. Bundled out of the box with zero runtime binary downloads; optional stealth tier (one coherent browser identity, off by default); stdio-only control. Human handoff is on by default (`handoff=ask`); it pauses CAPTCHA/bot checks for an operator and refetches in the same session before reporting success. Use `handoff=off` to disable it. |
-| **API** | Single-node HTTP service (`iralens serve`): native `/v1/search` and `/v1/read`, a Serper-compatible `/search` for a base-URL swap, authenticated metrics, mandatory token on non-loopback binds. |
+| **API** | Single-node HTTP service (`iralens serve`): native `/v1/search`, `/v1/tasks` and `/v1/read`, a Serper-compatible `/search` for a base-URL swap, authenticated metrics, mandatory token on non-loopback binds. |
 | **Research mode** | Bounded multi-round runs that plan queries, read top sources, flag possible contradictions, and return cited statements with a provenance graph and a replayable trace — deterministic by default. |
+| **Task mode** | Above search: deliverables, clarification, exact entity resolution, authoritative passage verification, recovery, and resumable partial outcomes. Five names are not five verified suppliers shipping to Assam. Browser-free by default; see [docs/tasks.md](docs/tasks.md). |
 | **Safety** | SSRF guards on every URL and inside the engine, DNS-pinned fetches, content-injection flags that demote but never silently drop, credentials in owner-only config scrubbed from all output. |
 
 Specialized sources — GitHub, YouTube, RSS, V2EX, plus Twitter/X, Reddit,
@@ -103,6 +107,7 @@ multi-backend fallbacks. Per-capability status:
                     │  search: keyless engines, fallback, dedup, │
                     │  ranking, filters, persistent circuit state│
                     │  read: static → PDF/OCR → browser render   │
+                    │  task: deliverable → evidence → verification│
                     │  research: planner → evidence → citations  │
                     │  guards: SSRF · DNS pinning · injection    │
                     │  flags · budget caps · credential hygiene  │
@@ -123,18 +128,21 @@ Module-level detail: [ARCHITECTURE.md](ARCHITECTURE.md). Design rationale:
 ```bash
 iralens search "rust headless browser" --limit 5 --json
 iralens search-api "solar cell efficiency" --include-domain nrel.gov --cache bypass --timeout 10
+iralens task "Find five solar panel suppliers shipping to Assam" --json
 iralens open https://github.com/owner/repo          # source-aware open
 iralens read https://example.com --max-chars 8000
-iralens navigate URL && iralens click "a.next" && iralens extract '{"rows[]": "tr"}'
+iralens navigate https://example.com && iralens click "a" && iralens extract '{"links[]": "a"}'
 iralens fetch github search_repos query=cdp limit=5
-iralens sources | doctor | session                  # inventories and health
-iralens mcp                                          # start the MCP server
-iralens serve                                        # HTTP API on 127.0.0.1:8000
+iralens sources                                     # capability catalog
+iralens doctor                                      # per-capability health
+iralens session                                     # session state
+iralens mcp                                         # start the MCP server
+iralens serve                                       # HTTP API on 127.0.0.1:8000
 ```
 
-Every command accepts `--json` (stable exit codes: 0 ok — including an honest
-zero-results answer — 2 caller error, 3 internal error, 4 every search
-engine failed, 130 interrupted).
+Commands that return data accept `--json` (stable exit codes: 0 ok — including
+an honest zero-results answer — 2 caller error, 3 internal error, 4 every
+search engine failed, 130 interrupted).
 
 ### Python
 
@@ -143,10 +151,14 @@ from iralens import IraLens
 
 with IraLens() as lens:
     results = lens.search("distributed consensus", limit=5)
-    page = lens.read(results[0].url)
+    if results:
+        page = lens.read(results[0].url)
+        print(page.content)
     report = lens.research("What efficiency did solar panels reach in 2025?",
                            options={"max_rounds": 2})
     print(report.render_text())
+    task = lens.task("Find five solar panel suppliers shipping to Assam")
+    print(task.status, task.progress)
 ```
 
 ### MCP
@@ -155,7 +167,7 @@ with IraLens() as lens:
 { "mcpServers": { "iralens": { "command": "iralens", "args": ["mcp"] } } }
 ```
 
-49 tools (`search`, `search_api`, `research`, `read`, `open`, `navigate`,
+54 tools (`search`, `search_api`, `task`, `research`, `read`, `open`, `navigate`,
 `source_fetch`, `doctor`, …) over stdio; tool errors are typed JSON.
 
 ### HTTP API and the paid-style swap
@@ -191,8 +203,11 @@ says so.
 <!-- measured:begin -->
 | What | Result | Date | Evidence |
 |---|---|---|---|
+| Integrated offline + local-fixture suite (Python 3.11, local) | **1,310 passed, 15 skipped, 0 failed; 77.47% coverage**. Live tests were not enabled; the skips are not passes. | 2026-12-25 | `python -m pytest -q --cov=iralens --cov-report=term --cov-fail-under=76` |
 | Offline + local-fixture test suite (Python 3.11) | **1187 passed, 1 skipped, 0 failed** in CI (Python 3.10–3.13 matrix, run 49483191337; includes 15 live integration tests in the egress legs). Local offline: 1172 passed, 1 skipped. Coverage floor 76 enforced in CI. | 2026-12-15 | `pytest -q --cov=iralens` in CI `49483191337`; local `pytest -q` |
 | Provider mesh live gate (M1), CI canary — general indexes solo + keyless replacement | **2 of 3 general indexes at solo >= threshold: bing 0.95, mwmbl 0.9833** (canary run 49474942590). Not measured at threshold: duckduckgo 0.0 (captcha wall), mojeek 0.0 (403 wall), marginalia 0.0 (API timeout from CI), stract — lane retired (service defunct, verified 2026-12-15). availability 1.0, quality_dev 0.7714, quality_heldout 0.8167, keyless replacement rate 0.785 (target >= 0.87, not yet met). First mesh-chain run measured mwmbl 0.0 until a real-capture fixture exposed our parser bug (segment-valued title/extract); fixed and re-measured. | 2026-12-15 | `Nightly mesh canary` workflow (label-triggered) runs 49468054838 / 49470422259 / 49474942590; fixtures in `benchmarks/fixtures/captured/` |
+| Provider mesh live gate (M1), scheduled main-branch CI canary | **1 general index at solo >= 0.8: Mwmbl 0.9833**; Bing 0.0, availability 1.0, dev quality 0.7643, held-out quality 0.7833, free-keyless replacement 0.77. The gate failed; it is not a claim about the integrated branch. | 2026-12-24 | [Nightly mesh canary 51563287355](https://github.com/pritamduttachoudhury0-collab/IraLens/actions/runs/51563287355) · `benchmarks/fixtures/captured/` |
+| Task-first 3,000-task synthetic burst (offline harness) | **2,400 finished, 600 intentionally documented-not-found; 3,000/3,000 rule checks passed**. No live paid comparison or sustained browser-free trial; not a replacement or 100% claim. | 2026-12-25 | `python benchmarks/run_task_benchmark.py --self-test --tasks 3000 --concurrency 20 --burst-size 25` · [task benchmark guide](benchmarks/README.md#task-first-finished-task-benchmark) |
 | Recent news, frozen 25-query live set (current code, audit runner) | **4/25 genuine** — 25/25 fresh, so relevance is the failing dimension, never freshness; no row claims the old 20/20 | 2026-12-14 | `python benchmarks/run_recent_news.py` |
 | Offline + local-fixture test suite (Python 3.11, pre-M0 baseline) | **843 passed, 14 skipped, 0 failed** | 2026-10-19 | `tests/` · [error register](docs/audit/ERROR_REGISTER.md) |
 | Offline + local-fixture test suite (Python 3.11, pre-0.3.1 baseline) | **644 passed, 14 skipped, 0 failed** | 2026-10-18 | `tests/` (recorded before the 0.3.1 remediation) |
@@ -292,8 +307,10 @@ endpoints to work around it.
 ## Documentation
 
 [Getting started](docs/getting-started.md) ·
+[Documentation index](docs/README.md) ·
 [Search](docs/search.md) ·
 [Reading pages & documents](docs/reading-pages-and-documents.md) ·
+[Task mode](docs/tasks.md) ·
 [API](docs/api.md) ·
 [Research mode](docs/research.md) ·
 [Security](docs/security.md) ·
@@ -310,6 +327,8 @@ pip install -e ".[dev]"
 python -m pytest -q            # offline by default; live tests require explicit opt-in
 ruff check --select E9,F,B .   # lint gate
 mypy iralens                   # type gate
+python scripts/wall_clock_lint.py
+python scripts/gen_measured_table.py --check
 ```
 
 ### Offline vs. live tests

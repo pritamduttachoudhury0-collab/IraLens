@@ -11,6 +11,8 @@ the way they are — read it before changing a design choice.
 .venv/bin/python -m pytest -q            # offline suite; live tests skip without network
 .venv/bin/ruff check --select E9,F,B .   # must pass (also enforced by CI)
 .venv/bin/mypy iralens                   # must pass (also enforced by CI)
+.venv/bin/python scripts/wall_clock_lint.py
+.venv/bin/python scripts/gen_measured_table.py --check
 ```
 
 Run the offline suite before and after a change. To verify the public
@@ -61,6 +63,7 @@ interfaces end to end (CLI, Python, MCP):
 | `iralens/cli.py`, `mcp_server.py` | CLI and MCP stdio server |
 | `iralens/api.py` | optional single-node HTTP API |
 | `iralens/search/` | search engines, fallback, ranking, dedup, filters |
+| `iralens/tasks/` | deliverable planning, passage verification, recovery, lifecycle and evidence store |
 | `iralens/research/` | planner, evidence, contradictions, synthesis, provenance, LLM adapter |
 | `iralens/sources/` | specialized source modules (`Source` base class) |
 | `iralens/engine/` | browser-engine client, installer, and locator |
@@ -68,7 +71,7 @@ interfaces end to end (CLI, Python, MCP):
 | `tests/` | offline unit and integration tests; `test_integration_live.py` is live |
 | `docs/` | user and operations documentation; `docs/audits/` holds audit evidence |
 | `scripts/` | setup, verification, benchmark, and maintenance scripts |
-| `benchmarks/` | frozen reliability benchmark (200 queries, 100 URLs, thresholds) |
+| `benchmarks/` | frozen search benchmark (200 queries, 100 URLs), task benchmark and captured provider fixtures |
 | `deploy/searxng/` | self-hosted SearXNG stack (compose + settings) |
 
 ## Reporting issues and security problems

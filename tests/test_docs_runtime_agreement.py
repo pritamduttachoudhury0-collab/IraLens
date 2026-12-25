@@ -49,6 +49,17 @@ def test_documented_page_cache_ttl_matches_settings():
     assert int(documented.group(1)) == Settings.cache_page_ttl_seconds
 
 
+def test_docker_stack_uses_current_defaults_and_omits_blocked_public_lanes():
+    """The bundled stack must not re-enable lanes removed from defaults."""
+    import yaml
+
+    compose = yaml.safe_load(_read("docker-compose.yml"))
+    raw = compose["services"]["iralens"]["environment"]["IRALENS_SEARCH_ENGINES"]
+    chain = tuple(part.strip() for part in raw.split(",") if part.strip())
+    assert {"bing", "mwmbl", "wikipedia", "searxng"} <= set(chain)
+    assert not ({"brave-web", "marginalia", "duckduckgo", "mojeek"} & set(chain))
+
+
 def test_no_other_document_states_a_stale_search_ttl():
     """No doc may quote a search TTL that is not the configured default."""
     configured = str(Settings.cache_search_ttl_seconds)

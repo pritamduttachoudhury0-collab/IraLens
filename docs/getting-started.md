@@ -14,7 +14,7 @@ cd IraLens
 ./scripts/setup.sh          # creates .venv, installs IraLens, runs a health check
 source .venv/bin/activate
 iralens doctor              # what works right now, per capability
-iralens install-engine      # optional: the local browser engine (JS pages, automation)
+iralens install-engine --status  # optional: inspect the bundled/browser installation
 ```
 
 That is the **latest developed version**: `main` carries every merged
@@ -51,6 +51,7 @@ unverified, never counted as a pass.
 iralens search "your query" --limit 5 --json
 iralens search-api "your query" --engine bing --cache bypass --timeout 10
 iralens read https://en.wikipedia.org/wiki/Web_search_engine --max-chars 4000
+iralens task "Find five solar panel suppliers shipping to Assam" --json
 iralens research "your question" --rounds 2
 ```
 
@@ -65,12 +66,13 @@ fresh install:
 
 | Capability | Works out of the box | Notes |
 |---|---|---|
-| Keyless search (Bing, Mwmbl, Brave public HTML, Marginalia, DuckDuckGo, Wikipedia, intent-routed GDELT news) | yes* | *Live availability depends on your network and provider policy. Brave public HTML and Marginalia have not been live-verified here; outcomes are always reported honestly. |
+| Keyless search (Bing, Mwmbl, Wikipedia, intent-routed GDELT news) | yes* | *Live availability depends on your network and provider policy. Brave public HTML, Marginalia and DuckDuckGo are configurable opt-ins, not defaults: recent CI captures repeatedly saw CAPTCHA, rate-limit or timeout responses. Outcomes remain visible per provider. |
 | Page and PDF reading (local) | yes | Scanned-PDF OCR needs `pdftoppm` + `tesseract` installed. |
+| Task mode | yes | Requirements are verified from read source passages; missing evidence is reported, not invented. |
 | Research mode | yes | Quality depends on reachable search sources; output is leads, not verdicts. |
 | GitHub source | yes | Public data without credentials; `gh` CLI unlocks private repos and code search. |
 | RSS / V2EX | yes | Public feeds only. |
-| Browser engine (JS rendering, automation) | after `iralens install-engine` | Pinned release, startup-probed at install; stealth off by default; localhost-only control. |
+| Browser engine (JS rendering, automation) | bundled | No runtime download; `iralens install-engine` optionally downloads a native binary; stealth off by default; stdio-only control. |
 | YouTube | when `yt-dlp` is installed | Bundled as a dependency; outages surface as honest health status. |
 | Twitter/X, Reddit, Bilibili, XiaoHongShu, LinkedIn, Xueqiu, Boss直聘, Facebook, Instagram | with your credentials/tools | Each source reports honest health with multi-backend fallbacks; no auto-login. |
 | Podcast transcription | when `groq_key` is configured | `iralens configure groq_key=...`. |
@@ -90,12 +92,14 @@ iralens configure proxy=http://...        # engine proxy
 
 ### Provider mesh: optional free-tier keys
 
-The search mesh works with **zero keys** — Bing, Mwmbl, Brave public HTML,
-Marginalia, DuckDuckGo and Wikipedia are the default; Mojeek and Google public
-HTML are explicit opt-ins. A private SearXNG instance is added only when you
-configure it. Stract is retired from the defaults; Common Crawl is routed for
-site-scoped queries. Optional free-tier keys are *accelerators*, never
-requirements:
+The search mesh works with **zero keys** — Bing and Mwmbl are the general
+search defaults, with Wikipedia as a supplemental source. Brave public HTML,
+Marginalia and DuckDuckGo remain configurable opt-ins, but are not defaults
+because recent CI captures repeatedly returned CAPTCHA, rate-limit or timeout
+responses. Mojeek and Google public HTML are also explicit opt-ins. A private
+SearXNG instance is added only when configured. Stract is retired from the
+defaults; Common Crawl is routed for site-scoped queries. Optional free-tier
+keys are *accelerators*, never requirements:
 
 ```bash
 iralens configure providers               # which lanes are configured + quota state
@@ -182,6 +186,7 @@ in `~/.iralens/state/`.
 
 - [Search](search.md) — engines, filters, reliability, caching, source policy
 - [Reading pages and documents](reading-pages-and-documents.md) — modes, PDF/OCR, errors
+- [Task mode](tasks.md) — deliverables, verification and resumable progress
 - [Research mode](research.md) — cited reports with provenance and replay
 - [API](api.md) — native and Serper-compatible HTTP endpoints
 - [Deployment](deployment.md) — the self-hosted Docker stack and operations

@@ -44,13 +44,13 @@ class ChallengeSettings:
 @dataclass(frozen=True)
 class Settings:
     # --- engines / fallback ------------------------------------------------
-    # Keyless general indexes first; Bing and Mwmbl led the last frozen
-    # canary, and Brave's public HTML and Marginalia provide separate indexes.
-    # DDG remains a fallback (it may share Bing results); Mojeek and Google
-    # public HTML are explicit opt-ins. The optional semantic bridge runs last.
-    # Stract's public service is retired; its adapter is not a default lane.
-    search_engines: Tuple[str, ...] = ("bing", "mwmbl", "brave-web", "marginalia",
-                                       "duckduckgo", "wikipedia", "semantic-search")
+    # Keep the no-key defaults to lanes with recent successful canary
+    # captures: Bing and Mwmbl, plus Wikipedia as a supplemental source. The
+    # public HTML lanes (Brave, Marginalia, DuckDuckGo) remain configurable,
+    # but repeated CI captures saw rate limits, timeouts or CAPTCHA walls, so
+    # they must not be presented as dependable defaults. The optional semantic
+    # bridge runs last. Stract's public service is retired.
+    search_engines: Tuple[str, ...] = ("bing", "mwmbl", "wikipedia", "semantic-search")
     search_min_engines: int = 2            # minimum result-producing providers before quality-based stopping
     search_max_results: int = 8
     search_timeout_seconds: float = 45.0  # global provider-chain ceiling; fair slices share it

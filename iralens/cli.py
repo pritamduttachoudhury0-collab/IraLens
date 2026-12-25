@@ -137,6 +137,27 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("query")
     p.add_argument("--limit", type=int, default=8)
     p.add_argument("--backend", default="", help="semantic-search | browser-search")
+    p.add_argument("--task", action="store_true", help="run task mode above search: deliverable and evidence checks")
+
+    p = sub.add_parser(parents=[json_flag], name="task", help="turn a request into a verified deliverable; ask, search, read, and track evidence")
+    p.add_argument("request", nargs="?", default="")
+    p.add_argument("--task-id", default="", help="resume or inspect a locally saved task")
+    p.add_argument("--status", action="store_true", help="inspect a saved task without running it")
+    p.add_argument("--continue", dest="continue_task", action="store_true", help="continue a partial task")
+    p.add_argument("--accept-partial", action="store_true", help="explicitly accept partial work; it remains incomplete")
+    p.add_argument("--answer", default="", help="answer the one clarification question")
+    p.add_argument("--context", default="", help="JSON object: company, product, location, date, identifier, url, expected")
+    p.add_argument("--requirements", default="", help="JSON list of required claims; evidence is still mandatory")
+    p.add_argument("--kind", choices=("research", "commercial", "monitoring", "general"), default="")
+    p.add_argument("--deliverable", default="", help="optional deliverable description")
+    p.add_argument("--max-seconds", type=float, default=None, help="overall task budget; default 45 seconds")
+    p.add_argument("--response-seconds", type=float, default=None, help="return a progress snapshot after this interval; work continues locally")
+    p.add_argument("--max-queries", type=int, default=None)
+    p.add_argument("--max-reads", type=int, default=None)
+    p.add_argument("--max-candidates", type=int, default=None)
+    p.add_argument("--refresh", action="store_true", help="refresh known routes used by this task")
+    p.add_argument("--browser", action="store_true", help="optional browser fallback; default is browser-free")
+    p.add_argument("--no-wait", action="store_true", help="start in the background and return a task id")
 
     p = sub.add_parser(parents=[json_flag], name="search-api", help="structured search: filters, engine outcomes, fallbacks, ranking")
     p.add_argument("query")
@@ -372,15 +393,72 @@ def run(args: argparse.Namespace) -> tuple:
 
     with IraLens() as hil:
         if command == "search":
+            if getattr(args, "task", False):
+                report = hil.task(args.query)
+                return (report.to_dict() if getattr(args, "json", False) else report.render_text(), EXIT_OK)
             results = hil.search(args.query, limit=args.limit, backend=args.backend)
             return (_search_output(results), EXIT_OK)
+        if command == "task":
+            if not args.request and not args.task_id:
+                raise ValueError("task requires a request or --task-id")
+            if sum((args.status, args.continue_task, args.accept_partial)) > 1:
+                raise ValueError("choose only one of --status, --continue, or --accept-partial")
+            action = "status" if args.status else "continue" if args.continue_task else "accept_partial" if args.accept_partial else "run"
+            options = {k: v for k, v in {"max_seconds": args.max_seconds, "response_seconds": args.response_seconds,
+                                           "max_queries": args.max_queries, "max_reads": args.max_reads,
+                                           "max_candidates": args.max_candidates, "kind": args.kind,
+                                           "deliverable": args.deliverable}.items() if v is not None and v != ""}
+            if args.context:
+                context = json.loads(args.context)
+                if not isinstance(context, dict):
+                    raise ValueError("--context must be a JSON object")
+                options["context"] = context
+            if args.requirements:
+                requirements = json.loads(args.requirements)
+                if not isinstance(requirements, list):
+                    raise ValueError("--requirements must be a JSON list")
+                options["requirements"] = requirements
+            if args.refresh:
+                options["refresh"] = True
+            if args.browser:
+                options["browser"] = True
+            asynchronous = args.no_wait or args.response_seconds is not None
+            report = hil.task(args.request, options=options, task_id=args.task_id, action=action,
+                              answer=args.answer, wait=not args.no_wait, start=not asynchronous)
+            if asynchronous and report.status == "running" and action != "status":
+                import subprocess
+                import time
+
+                child = [sys.executable, "-m", "iralens", "task", "--task-id", report.task_id, "--continue", "--json"]
+                for flag, value in (("--max-seconds", args.max_seconds), ("--max-queries", args.max_queries),
+                                    ("--max-reads", args.max_reads), ("--max-candidates", args.max_candidates)):
+                    if value is not None:
+                        child.extend((flag, str(value)))
+                if args.context:
+                    child.extend(("--context", args.context))
+                if args.requirements:
+                    child.extend(("--requirements", args.requirements))
+                if args.refresh:
+                    child.append("--refresh")
+                if args.browser:
+                    child.append("--browser")
+                subprocess.Popen(child, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                                 start_new_session=True)
+                if args.response_seconds is not None:
+                    deadline = time.monotonic() + args.response_seconds
+                    while time.monotonic() < deadline:
+                        report = hil.task(task_id=report.task_id, action="status")
+                        if report.status != "running":
+                            break
+                        time.sleep(min(0.1, max(0.0, deadline - time.monotonic())))
+            return (report.to_dict() if getattr(args, "json", False) else report.render_text(), EXIT_OK)
         if command == "research":
             opts = {"max_rounds": args.rounds, "max_queries": args.max_queries,
                     "min_sources": args.min_sources, "read_top_n": args.read_top}
             handoff_args = handoff_options(args)
-            report = hil.research(args.question, options={k: v for k, v in opts.items() if v is not None}, **handoff_args)
-            code = EXIT_ENGINES_FAILED if report.stop_reason == "search_failed" else EXIT_OK
-            return (report.to_dict() if getattr(args, "json", False) else report.render_text(), code)
+            research_report = hil.research(args.question, options={k: v for k, v in opts.items() if v is not None}, **handoff_args)
+            code = EXIT_ENGINES_FAILED if research_report.stop_reason == "search_failed" else EXIT_OK
+            return (research_report.to_dict() if getattr(args, "json", False) else research_report.render_text(), code)
         if command == "search-api":
             response = hil.search_api(
                 args.query,

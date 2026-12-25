@@ -23,10 +23,10 @@ from urllib.parse import parse_qsl, urlsplit
 
 from ..config import state_dir
 from ..errors import SourceUnavailableError
-from .querytext import term_set
+from .querytext import parse_site_scopes, term_set
 from .schema import SearchFilters, SearchHit
 from .engines.base import POST, SearchBackend
-from .urls import canonical_url, domain_of
+from .urls import canonical_url, domain_of, scope_matches
 
 _DEFAULT_MAX_DOCUMENTS = 10000
 _MAX_URL_CHARS = 4096
@@ -35,6 +35,14 @@ _MAX_SNIPPET_CHARS = 1500
 _MAX_DATE_CHARS = 100
 _MAX_EVIDENCE_CHARS = 500
 _NEGATIVE = re.compile(r'(?:^|\s)-(?:"[^"]+"|\S+)')
+# Do not let interrogative/function words turn the persistent candidate index
+# into a false-positive source for otherwise unrelated questions. The index is
+# supplemental: with fewer than two subject terms it is safer to abstain.
+_INDEX_STOPWORDS = frozenset("""
+a an and are as at be been but by can could did do does for from had has have
+how i in into is it its of on or should so than that the their them there these
+they this to was we were what when where which who why will with would you your
+""".split())
 _SENSITIVE_PARAM = re.compile(
     r"(?:^|[_-])(token|key|secret|password|passwd|auth|signature|sig|session|credential|ticket|assertion)(?:$|[_-])",
     re.IGNORECASE,
@@ -70,7 +78,8 @@ def _public_web_url(value: str) -> bool:
 def _safe_match_query(query: str) -> str:
     """Build a quoted OR expression; never pass user syntax to FTS5."""
     text = _NEGATIVE.sub(" ", query or "")
-    terms = sorted(term_set(text))
+    terms = sorted(term for term in term_set(text)
+                   if term not in _INDEX_STOPWORDS and len(term) > 2)
     return " OR ".join('"' + term.replace('"', '""') + '"' for term in terms)
 
 
@@ -263,7 +272,10 @@ class SQLiteSearchIndex:
         return changed
 
     def search(self, query: str, limit: int, *, offset: int = 0) -> List[SearchHit]:
-        match = _safe_match_query(query)
+        site_scopes, cleaned_query = parse_site_scopes(query or "")
+        match = _safe_match_query(cleaned_query)
+        query_terms = {term for term in term_set(_NEGATIVE.sub(" ", cleaned_query))
+                       if term not in _INDEX_STOPWORDS and len(term) > 2}
         if not match or limit <= 0 or not self.path.exists():
             return []
         with self._connection() as db:
@@ -273,10 +285,16 @@ class SQLiteSearchIndex:
                 JOIN documents AS d ON d.id=documents_fts.rowid
                 WHERE documents_fts MATCH ?
                 ORDER BY rank ASC, d.last_seen_at DESC
-                LIMIT ? OFFSET ?
-            """, (match, min(max(1, limit), 50), max(0, offset))).fetchall()
+                LIMIT ?
+            """, (match, min(500, max(50, limit + offset)))).fetchall()
         hits: List[SearchHit] = []
         for row in rows:
+            if site_scopes and not any(scope_matches(row["url"], scope) for scope in site_scopes):
+                continue
+            row_terms = term_set(f"{row['title']} {row['snippet']} {row['url']}")
+            minimum_overlap = min(2, len(query_terms))
+            if len(query_terms & row_terms) < minimum_overlap:
+                continue
             try:
                 sources = json.loads(row["source_engines"] or "[]")
             except (TypeError, json.JSONDecodeError):
@@ -297,7 +315,10 @@ class SQLiteSearchIndex:
                 published_at=row["published_at"], modified_at=row["modified_at"],
                 date_kind=row["date_kind"], raw=raw,
             ))
-        return hits
+        page = hits[max(0, offset):max(0, offset) + min(max(1, limit), 50)]
+        for position, hit in enumerate(page, start=1):
+            hit.position = position
+        return page
 
 
 def datetime_from_epoch(value: Any) -> str:

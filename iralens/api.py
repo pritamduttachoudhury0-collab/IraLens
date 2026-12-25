@@ -38,7 +38,7 @@ _MAX_BODY_BYTES = 1024 * 1024
 _HISTOGRAM_BUCKETS = (0.1, 0.25, 0.5, 1.0, 2.5, 5.0, 10.0, 30.0)
 _METRIC_ROUTES = {
     "/health", "/healthz", "/v1/health", "/v1/search", "/search",
-    "/v1/read", "/v1/health/search", "/metrics", "/v1/challenges",
+    "/v1/read", "/v1/health/search", "/metrics", "/v1/challenges", "/v1/tasks",
 }
 
 
@@ -46,6 +46,8 @@ def _metric_route(route: str) -> str:
     """Collapse arbitrary paths to a fixed, low-cardinality metric label."""
     if route.startswith("/v1/challenges/"):
         return "/v1/challenges/{id}"
+    if route.startswith("/v1/tasks/"):
+        return "/v1/tasks/{id}"
     return route if route in _METRIC_ROUTES else "other"
 
 
@@ -272,6 +274,34 @@ class APIService:
             "circuits": circuits,
         }
 
+    def task(self, body: Dict[str, Any]) -> Tuple[int, Dict[str, Any]]:
+        unknown = sorted(set(body) - {"request", "query", "task_id", "action", "answer", "wait", "options"})
+        if unknown:
+            raise ValueError(f"unknown task option(s): {', '.join(unknown)}")
+        request = body.get("request", body.get("query", ""))
+        if not isinstance(request, str):
+            raise ValueError("request must be a string")
+        task_id = body.get("task_id", "")
+        if not isinstance(task_id, str):
+            raise ValueError("task_id must be a string")
+        if not request.strip() and not task_id:
+            raise ValueError("request or task_id is required")
+        action = body.get("action", "run")
+        if action not in ("run", "status", "continue", "accept_partial"):
+            raise ValueError("action must be run, status, continue, or accept_partial")
+        answer = body.get("answer", "")
+        if not isinstance(answer, str):
+            raise ValueError("answer must be a string")
+        wait = body.get("wait", True)
+        if not isinstance(wait, bool):
+            raise ValueError("wait must be a boolean")
+        options = body.get("options", {})
+        if not isinstance(options, dict):
+            raise ValueError("options must be an object")
+        report = self.lens.task(request.strip(), options=options, task_id=task_id, action=action, answer=answer, wait=wait)
+        data = report.to_dict() if hasattr(report, "to_dict") else report
+        return (202 if data.get("status") == "running" else 200), data
+
     def read(self, body: Dict[str, Any]) -> Tuple[int, Dict[str, Any]]:
         unknown = sorted(set(body) - {"url", "mode", "max_chars", "handoff", "handoff_timeout"})
         if unknown:
@@ -457,6 +487,19 @@ class IraLensRequestHandler(BaseHTTPRequestHandler):
         if route == "/v1/health/search":
             self._send(200, self.server.service.search_health())
             return
+        if route.startswith("/v1/tasks/"):
+            parts = route.split("/")
+            if len(parts) != 4 or not parts[3]:
+                self._error(404, "not_found", "unknown API route")
+                return
+            try:
+                status, payload = self.server.service.task({"task_id": parts[3], "action": "status"})
+                self._send(status, payload)
+            except ValueError as exc:
+                self._error(400, "invalid_input", public_message(exc)[:300])
+            except IraLensError as exc:
+                self._lens_error(exc)
+            return
         if route == "/v1/challenges":
             try:
                 self._send(200, self.server.service.lens.challenges_list())
@@ -516,6 +559,18 @@ class IraLensRequestHandler(BaseHTTPRequestHandler):
             return
         if route in ("/v1/search", "/search"):
             self._dispatch_search(body, compat=(route == "/search"))
+            return
+        if route == "/v1/tasks":
+            try:
+                status, payload = self.server.service.task(body)
+                self._send(status, payload)
+            except ValueError as exc:
+                self._error(400, "invalid_input", public_message(exc)[:300])
+            except IraLensError as exc:
+                self._lens_error(exc)
+            except Exception as exc:
+                _LOG.error("task request failed (%s)", type(exc).__name__)
+                self._error(500, "internal_error", public_message(exc)[:300])
             return
         if route.startswith("/v1/challenges/"):
             parts = route.split("/")

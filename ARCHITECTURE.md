@@ -20,7 +20,7 @@ Unified Internet capabilities
 ## Layers
 
 ```
-IraLens facade (core.py) — search(), search_api(), research(), open(), read(), fetch(), …
+IraLens facade (core.py) — search(), search_api(), task(), research(), open(), read(), fetch(), …
  ├── search/            schema, adaptive reformulation, fallback, filters, dedup, ranking,
  │                      keyless SERPs, intent-routed GDELT/Crossref/arXiv/Stack Exchange/GitHub APIs,
  │                      optional SearXNG / Exa / paid adapters
@@ -31,6 +31,7 @@ IraLens facade (core.py) — search(), search_api(), research(), open(), read(),
  ├── settings.py        every tunable (config.yaml or IRALENS_* env)
  ├── engine/            browser-engine driver (JSON-RPC over stdio, installer, locator)
  ├── sources/           specialized sources (github, youtube, rss, v2ex, reddit, …)
+ ├── tasks/             deliverables, requirement verification, recovery, local routes/evidence
  └── research/          planner loop, evidence, contradiction candidates, synthesis,
                         provenance graph, replay, optional LLM adapter
 ```

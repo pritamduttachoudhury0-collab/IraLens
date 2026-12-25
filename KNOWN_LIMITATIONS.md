@@ -17,10 +17,16 @@ records at the end show exactly what was exercised and where.
 2. **Engine markup can drift.** Parsers are fixture-tested. If an engine's
    markup changes, the outcome is `layout_changed`, not silently wrong
    results.
-3. **Bing is experimental.** Its parser handles classic `li.b_algo` and
-   newer result wrappers, but markup can still change. The default chain
-   falls back to Mwmbl and public Brave HTML; DuckDuckGo remains a fallback,
-   not an independent index from Bing.
+3. **The default general-search chain does not yet have two stable live
+   general indexes.** The Dec 21, 2026 canary measured Mwmbl solo success at
+   0.9833 and Bing at 0.0; the preceding run measured Bing at 0.9333 and
+   Mwmbl at 0.0. Only one general engine met the 0.8 gate on either run, and
+   it alternated. Captures show a provider can answer one probe; they do not
+   establish stable query coverage. Brave public HTML, Marginalia and
+   DuckDuckGo were removed from defaults after repeated CI refusals (Brave
+   HTML 429 on its one capture; Marginalia timeout/429 7/7; DuckDuckGo CAPTCHA
+   7/7) but remain configurable. There is no proven second independent
+   general index that reliably clears the live gate yet.
 4. **The integrated browser engine ships bundled and is startup-probed.**
    Core Obscura source (`bd9529418b7fa975b50eabeac415cfaaa865a588`, the
    `v0.2.5` tag commit) is vendored under `iralens/_internal/browser_engine/vendor/obscura`
@@ -38,6 +44,13 @@ records at the end show exactly what was exercised and where.
    direct reader fetch with a browser-like UA; bot-walled sites answer with
    a challenge. The browser engine, when installed, is the rendered
    fallback.
+
+The latest Dec 21, 2026 live canary also measured `quality_dev=0.7286` and
+`quality_heldout=0.7667`, both below the frozen 0.85 target. Availability was
+1.0, but that does not compensate for quality or redundancy failures. A fresh
+long-form probe for a TaskGroup cancellation question returned a CPython PR
+and generic Python pages, then correctly reported `low_coverage` and a missing
+`handle` action. The probe is diagnostic evidence, not a benchmark score.
 
 ## News, archive and story-level lanes
 
@@ -95,6 +108,21 @@ modules. Their parsers, bounds, routing and failure paths are covered offline
     fingerprint and a 200 status may be reported as unconfident rather than
     blocked.
 
+## Task-mode verification
+
+Task mode checks required claims against read source passages; it does not let
+a customer model certify them. Its deterministic matching cannot prove complex
+natural-language entailment or fact truth beyond the evidence it can locate.
+It reports `not_found`, `blocked`, `failed`, `timeout`, and conflicts separately;
+not finding a claim is never proof of nonexistence. The current five-case
+synthetic benchmark is a harness self-test, not a live quality measurement.
+It separates rule adherence from finished-task completion: the documented
+not-found case passes its honesty rule but remains incomplete. An offline
+3,000-task burst self-test passed 3,000 rule checks (2,400 finished; 600 expected
+not-found); it is not a live trial. No paid-provider finished-task comparison
+or sustained live browser-free thousands-per-day trial has been run; no
+replacement or 100% claim is made.
+
 ## Research quality
 
 6. **Claims are heuristic.** Claims are whole sentences that share a term
@@ -150,13 +178,13 @@ modules. Their parsers, bounds, routing and failure paths are covered offline
   is reported separately from provider failure. The bound covers provider
   work, pacing, gate waits and retries; local ranking and optional news page
   verification are separate from the provider chain.
-- **Mojeek and Google public HTML are explicit opt-ins, not defaults.**
-  Mojeek returned 403 in the recorded CI canary; its parser has offline
-  fixtures, not a live availability guarantee. Brave public HTML is now a
-  default candidate (separate from the keyed Brave API), but its live
-  availability has not been verified here. Marginalia's documented public
-  endpoint is bounded to 8 seconds; it previously timed out in CI and is not
-  claimed to be recovered without a live run.
+- **The default general chain is intentionally limited to Bing and Mwmbl.**
+  Wikipedia is supplemental. Brave public HTML, Marginalia and DuckDuckGo are
+  configurable opt-ins, not dependable defaults: captured CI probes recorded
+  Brave HTTP 429 (1/1), Marginalia timeouts or HTTP 429 (7/7), and DuckDuckGo
+  CAPTCHA (7/7). Mojeek and Google public HTML are also explicit opt-ins;
+  Mojeek returned HTTP 403 in its seven recorded probes. These outcomes are
+  network-specific, not universal provider availability claims.
 - **The recent-news pipeline was rebuilt and is offline-tested, but not yet
   live-validated.** News-shaped queries now route keyless news-discovery feeds
   (Bing News RSS, Google News RSS) plus GDELT, detect explicit time windows
@@ -175,13 +203,20 @@ modules. Their parsers, bounds, routing and failure paths are covered offline
   Run `python benchmarks/run_recent_news.py` on a host with provider access to
   measure the genuine score. Note the feed providers' terms: Bing/Google News
   RSS are for personal, non-commercial feed-reader-style use.
-- **Live frozen-search results remain below the requested target.** The
-  2026-10-19 datacenter run on `240ff01` scored `free_replacement_rate` 0.715
-  (143/200) with no paid-backup attempts. Recent-news was 0/25 and
-  non-English was 12/25; DuckDuckGo was fully circuit-open and Bing was
-  intermittently circuit-open, including on the five unavailable queries.
-  This is one provider/network-dependent run, not a universal
-  search-quality estimate, and 90% has not been achieved.
+- **Live frozen-search results remain below the requested target.** Three
+  main-branch nightly canaries (2026-12-18 to 2026-12-20) reported availability
+  0.990–1.000, dev quality 0.714–0.757, held-out quality 0.750–0.783, and
+  free-keyless replacement 0.735–0.765. Only one general index family met the
+  80% solo-success gate in each run. Bing's solo rate varied from 0.933 on
+  Dec 18 to 0.000 on Dec 19 and 20; Mwmbl varied from 0.000 on Dec 18 to
+  0.983 on Dec 19 and 20. Search p95 was 33.885 s and 48.051 s on Dec 18/19
+  (the 10-second gate failed both days). See the [Dec 18 run](https://github.com/pritamduttachoudhury0-collab/IraLens/actions/runs/50266605127),
+  [Dec 19 run](https://github.com/pritamduttachoudhury0-collab/IraLens/actions/runs/50468763606),
+  and [Dec 20 run](https://github.com/pritamduttachoudhury0-collab/IraLens/actions/runs/50606486843).
+  These are point-in-time runs on the main-branch code and CI network, not
+  measurements of the changes on this branch or universal provider rates.
+  The Dec 20 run's artifact could not be downloaded from this sandbox, but its
+  check annotations expose the metrics above. The 100% target is not met.
 - **A non-empty result set is not an answer.** Every search carries a
   `coverage` verdict: how much of the question the results actually address.
   When the results are generic filler, `no_results_reason` is

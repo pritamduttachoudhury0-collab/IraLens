@@ -50,6 +50,10 @@ from .urls import (canonical_url, domain_matches, domain_of, is_test_host,
 #: prompt-injection security flag. Flagged results are still returned —
 #: never silently dropped — but they must not outrank clean content.
 _FLAGGED_RELEVANCE_FACTOR = 0.5
+#: A successfully read article that fails the news topic check is not evidence
+#: for the requested story. Keep it visible, but demote it and remove any
+#: freshness bonus so a date cannot rescue a verified off-topic page.
+_NEWS_TOPIC_MISMATCH_FACTOR = 0.05
 
 _CACHE_NS = "search.v3"
 
@@ -1044,7 +1048,7 @@ class SearchEngine:
 
         from ..sources import get_source
         from ..sources.web import WebSource
-        from .ranking import combine, freshness as _freshness
+        from .ranking import combine, freshness as _freshness, relevance_gate
 
         s = self.settings
         web = cast(WebSource, get_source("web"))
@@ -1103,6 +1107,24 @@ class SearchEngine:
             else:
                 verification["page_published_at"] = None
                 verification["date_corroborated"] = False
+            if not verification["topic_match"]:
+                # Verification is evidence, not a truth oracle: retain the
+                # result and its diagnostic, but do not let a fresh date make
+                # a page that failed the on-page topic check outrank matches.
+                before = result.score_breakdown.get("relevance", 0.0)
+                result.score_breakdown["relevance"] = round(
+                    before * _NEWS_TOPIC_MISMATCH_FACTOR, 4)
+                verification["ranking_adjustment"] = {
+                    "reason": "verified_topic_mismatch",
+                    "relevance_before": before,
+                    "relevance_after": result.score_breakdown["relevance"],
+                }
+                result.freshness_gated = relevance_gate(
+                    result.score_breakdown,
+                    floor=getattr(s, "relevance_gate_floor", 0.30),
+                    neutral=s.neutral_freshness,
+                )
+                result.score = combine(result.score_breakdown, weights)
             result.news_verification = verification
         # Re-sort so a corrected/verified date is reflected in the ordering.
         results.sort(key=lambda r: (-r.score, r.url))

@@ -469,6 +469,46 @@ def test_news_verification_corroborates_page_date(tmp_path, monkeypatch):
     assert r.modified_at == mod
 
 
+def test_verified_off_topic_news_page_is_demoted_below_a_topic_match(tmp_path, monkeypatch):
+    today = date.today().isoformat()
+    stale = (date.today() - timedelta(days=45)).isoformat()
+    off_topic = _hit(
+        "Federal Reserve decision today",
+        "https://www.reuters.com/business/fed-decision/", today,
+        snippet="Federal Reserve rate decision today.",
+    )
+    on_topic = _hit(
+        "Federal Reserve interest rates held steady",
+        "https://www.reuters.com/business/fed-rates/", stale,
+        snippet="Federal Reserve interest rate decision and inflation outlook.",
+    )
+    wrong_page = Artifact(
+        title=off_topic["title"], url=off_topic["url"], source="web", kind="page",
+        content="The local football team won its championship match after extra time.",
+        retrieval_method="direct",
+    )
+    right_page = Artifact(
+        title=on_topic["title"], url=on_topic["url"], source="web", kind="page",
+        content=("The Federal Reserve held its benchmark interest rate steady, "
+                 "citing inflation and economic conditions."),
+        retrieval_method="direct",
+    )
+    query = "Federal Reserve interest rate decision news"
+    eng = _news_engine(
+        tmp_path, monkeypatch, {query: [off_topic, on_topic]},
+        read_map={off_topic["url"]: wrong_page, on_topic["url"]: right_page},
+    )
+    response = eng.search(query, context=Context())
+    wrong = next(r for r in response.results if r.url == off_topic["url"])
+    assert wrong.news_verification["topic_match"] is False, wrong.news_verification
+    assert response.results[0].url == on_topic["url"], (
+        wrong.score, next(r.score for r in response.results if r.url == on_topic["url"])
+    )
+    assert wrong.news_verification["ranking_adjustment"]["reason"] == \
+        "verified_topic_mismatch"
+    assert wrong.freshness_gated is True
+
+
 def test_news_verification_unreadable_page_is_honest(tmp_path, monkeypatch):
     pub = (date.today() - timedelta(days=1)).isoformat()
     hit = _hit("Federal Reserve holds interest rates steady",

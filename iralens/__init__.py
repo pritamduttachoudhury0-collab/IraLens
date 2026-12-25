@@ -32,6 +32,7 @@ from .errors import (
     VerificationRequiredError,
 )
 from .model import Artifact, SearchResult
+from .tasks.schema import TaskOptions, TaskReport
 
 __version__ = "0.4.0"
 
@@ -39,6 +40,8 @@ __all__ = [
     "IraLens",
     "Artifact",
     "SearchResult",
+    "TaskOptions",
+    "TaskReport",
     "IraLensError",
     "PageUnavailableError",
     "VerificationRequiredError",
