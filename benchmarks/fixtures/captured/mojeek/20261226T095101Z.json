@@ -1,0 +1,15 @@
+{
+  "lane": "mojeek",
+  "query": "solar cell efficiency",
+  "ok": false,
+  "request": {
+    "url": "https://www.mojeek.com/search?q=solar+cell+efficiency",
+    "headers": {},
+    "body": "",
+    "timeout": 8.0
+  },
+  "response": "",
+  "reason": "page_unavailable",
+  "detail": "http_403",
+  "captured_at": "2026-12-26T09:51:01.121181+00:00"
+}

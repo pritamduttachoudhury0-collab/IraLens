@@ -1,0 +1,15 @@
+{
+  "lane": "brave-web",
+  "query": "solar cell efficiency",
+  "ok": false,
+  "request": {
+    "url": "https://search.brave.com/search?q=solar+cell+efficiency&source=web",
+    "headers": {},
+    "body": "",
+    "timeout": 10.0
+  },
+  "response": "",
+  "reason": "page_unavailable",
+  "detail": "<urlopen error [Errno 101] Network is unreachable>",
+  "captured_at": "2026-12-26T09:51:00.056882+00:00"
+}
