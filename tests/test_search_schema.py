@@ -42,6 +42,13 @@ def test_options_validation():
     assert SearchOptions().cache == "use"
 
 
+def test_max_results_cap_matches_serper_ceiling():
+    """Serper's documented maximum is 100; drop-in clients send num=100."""
+    assert SearchOptions(max_results=100).max_results == 100
+    with pytest.raises(FilterError, match="max_results must be between 1 and 100"):
+        SearchOptions(max_results=101)
+
+
 def test_response_round_trip_and_degraded_flag():
     result = RankedResult(
         title="t", url="https://a.test", canonical_url="https://a.test", snippet="s", score=0.5,

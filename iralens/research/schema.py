@@ -25,7 +25,7 @@ class ResearchOptions:
 
     def __post_init__(self) -> None:
         bounds = {"max_rounds": (1, 10), "max_queries": (1, 50), "min_sources": (1, 20),
-                  "max_results": (1, 50), "read_top_n": (0, 20)}
+                  "max_results": (1, 100), "read_top_n": (0, 20)}
         for name, (lo, hi) in bounds.items():
             value = getattr(self, name)
             if not lo <= value <= hi:

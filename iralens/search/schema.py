@@ -123,8 +123,8 @@ class SearchOptions:
             if isinstance(self.timeout_seconds, bool) or not math.isfinite(value) or value <= 0:
                 raise FilterError("timeout_seconds must be a positive finite number")
             object.__setattr__(self, "timeout_seconds", value)
-        if not 1 <= self.max_results <= 50:
-            raise FilterError("max_results must be between 1 and 50")
+        if not 1 <= self.max_results <= 100:
+            raise FilterError("max_results must be between 1 and 100")
         if self.offset < 0:
             raise FilterError("offset must not be negative")
         if self.offset > 10000:
@@ -216,7 +216,7 @@ class SearchResponse:
     filters: Dict[str, Any]
     cache: Dict[str, Any]
     dedup_log: List[Dict[str, Any]]
-    no_results_reason: str              # none | no_results | filtered_out | engines_failed | budget_exhausted
+    no_results_reason: str              # none | no_results | filtered_out | engines_failed | budget_exhausted | site_scope_unsatisfied | low_coverage
     security_flags: List[str] = field(default_factory=list)
     summary: str = ""                   # one honest sentence about the outcome
     # D6: why fewer than max_results came back ("" when full):
@@ -287,10 +287,22 @@ class SearchResponse:
     def degraded(self) -> bool:
         return any(o.status in ("failed", "skipped") for o in self.outcomes)
 
+    def _rerank_info(self) -> Dict[str, Any]:
+        try:
+            return self.filters.get("report", {}).get("rerank") or {}
+        except AttributeError:
+            return {}
+
     @property
     def degradation_detail(self) -> Dict[str, Any]:
         """D4: per-engine degradation, explicit — a dead first engine must be
         impossible to misread as a healthy `status=ok` (benchmark §54.2)."""
+        site_scope: Dict[str, Any] = {}
+        try:
+            site_scope = (self.filters.get("query_plan", {}).get("verification", {})
+                          .get("site_scope") or {})
+        except AttributeError:
+            site_scope = {}
         return {
             "degraded": self.degraded,
             "answered": sorted({o.engine for o in self.outcomes if o.status in ("results", "empty")}),
@@ -298,6 +310,13 @@ class SearchResponse:
             "skipped": sorted({o.engine for o in self.outcomes if o.status == "skipped"}),
             "skip_reasons": {o.engine: o.kind for o in self.outcomes if o.status == "skipped"},
             "shortfall_reason": self.shortfall_reason,
+            # T5: a `site:` scope nothing satisfied is a typed failure, not a
+            # plain empty result set — it travels in the degradation block so
+            # a consumer cannot misread it as "the web has nothing".
+            "site_scope_outcome": site_scope.get("outcome", "not_applicable"),
+            "site_scopes": list(site_scope.get("scopes", [])),
+            "wildcard_site_scopes": list(site_scope.get("wildcard_scopes", [])),
+            "rerank": self._rerank_info(),
         }
 
     def to_dict(self) -> Dict[str, Any]:
