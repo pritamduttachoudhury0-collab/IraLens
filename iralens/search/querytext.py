@@ -57,7 +57,7 @@ _INVISIBLE_RE = re.compile(
 _SYMBOL_CHARS = "+#."
 
 #: A `site:` operator: ``site:host.tld`` optionally followed by a path.
-_SITE_RE = re.compile(r"\bsite:([A-Za-z0-9][A-Za-z0-9._-]*(?:/[^\s]*)?)", re.IGNORECASE)
+_SITE_RE = re.compile(r"\bsite:((?:\*\.)?[A-Za-z0-9][A-Za-z0-9._-]*(?:/[^\s]*)?)", re.IGNORECASE)
 
 #: Default cap on query length (settings can override). Long pasted blobs are
 #: almost always a mistake and some engines reject or misparse them.
@@ -83,6 +83,10 @@ def parse_site_scopes(text: str) -> Tuple[List[str], str]:
 
     def _take(match: "re.Match[str]") -> str:
         scope = match.group(1).split("?", 1)[0].strip().lower().rstrip(".")
+        # A `*.` wildcard is a suffix scope; canonicalize to the suffix domain
+        # (queryplan preserves the wildcard spelling for reporting).
+        if scope.startswith("*."):
+            scope = scope[2:]
         host = scope.split("/", 1)[0]
         if host and scope not in scopes:
             scopes.append(scope)

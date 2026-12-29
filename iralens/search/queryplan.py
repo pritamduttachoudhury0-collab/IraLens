@@ -19,9 +19,10 @@ from .schema import FilterError, SearchFilters, normalize_domain
 
 _QUOTED_SPAN = re.compile(r'"[^"\n]*"|\u201c[^\u201d\n]*\u201d')
 _SITE_OPERATOR = re.compile(
-    r"\bsite:([A-Za-z0-9][A-Za-z0-9._-]*(?:/[^\s\"\u201d]+)?)",
+    r"\bsite:((?:\*\.)?[A-Za-z0-9][A-Za-z0-9._-]*(?:/[^\s\"\u201d]+)?)",
     re.IGNORECASE,
 )
+_SITE_WORD = re.compile(r"\bsite:", re.IGNORECASE)
 _FILETYPE_OPERATOR = re.compile(r"\bfiletype:([^\s]+)", re.IGNORECASE)
 _DATE_OPERATOR = re.compile(r"\b(after|before):([^\s]+)", re.IGNORECASE)
 _NEGATIVE_TERM = re.compile(
@@ -59,6 +60,12 @@ def _merge_filter(label: str, explicit: Optional[str], operator: Optional[str]) 
 def _normalize_scope(scope: str) -> str:
     scope = scope.split("?", 1)[0].split("#", 1)[0].rstrip(".")
     host, _, path = scope.partition("/")
+    # A TLD wildcard (`site:*.gov.in`) is a suffix scope: record the leading
+    # `*.` separately (see wildcard_site_scopes) and enforce the suffix
+    # domain locally in _matches_domain/_matches_scope, so the constraint is
+    # honoured exactly rather than passed through unfiltered.
+    if host.startswith("*."):
+        host = host[2:]
     normalized = normalize_domain(host)
     if not normalized or any(ch in normalized for ch in "?#@") or chr(92) in normalized:
         raise FilterError(f"invalid site: scope {scope!r}")
@@ -67,6 +74,22 @@ def _normalize_scope(scope: str) -> str:
         raise FilterError(f"invalid site: path scope {scope!r}")
     safe_path = "/".join(segments)
     return normalized + (f"/{safe_path}" if safe_path else "")
+
+
+def _leftover_site_word(text: str) -> bool:
+    """True when an unquoted `site:` survives operator extraction.
+
+    Extraction removes every well-formed scope; anything left is an operator
+    we could not honour (`site: host`, `site:*`, ...). Silently passing it
+    through as query words is how off-scope results used to be returned as if
+    the constraint had been applied, so compilation fails loudly instead.
+    """
+    cursor = 0
+    for match in _QUOTED_SPAN.finditer(text):
+        if _SITE_WORD.search(text[cursor:match.start()]):
+            return True
+        cursor = match.end()
+    return bool(_SITE_WORD.search(text[cursor:]))
 
 
 def _remove_negative_terms(text: str) -> Tuple[str, Tuple[str, ...]]:
@@ -89,6 +112,9 @@ class QueryPlan:
     ranking_query: str
     filters: SearchFilters
     site_scopes: Tuple[str, ...] = ()
+    #: Original wildcard scopes (`*.gov.in`) before suffix normalization, so
+    #: verification/reporting can say a wildcard was honoured, not hidden.
+    wildcard_site_scopes: Tuple[str, ...] = ()
     exact_phrases: Tuple[str, ...] = ()
     excluded_terms: Tuple[str, ...] = ()
     compiled_operators: Tuple[str, ...] = ()
@@ -125,6 +151,7 @@ class QueryPlan:
         return {
             "compiled_operators": list(self.compiled_operators),
             "site_scopes": list(self.site_scopes),
+            "wildcard_site_scopes": list(self.wildcard_site_scopes),
             "exact_phrases": list(self.exact_phrases),
             "excluded_terms": list(self.excluded_terms),
             "intent": self.intent,
@@ -207,18 +234,25 @@ def compile_query(query: str, filters: Optional[SearchFilters] = None) -> QueryP
     filters = filters or SearchFilters()
     original = " ".join((query or "").split())
     scopes: List[str] = []
+    wildcard_scopes: List[str] = []
     filetypes: List[str] = []
     after_values: List[str] = []
     before_values: List[str] = []
     compiled: List[str] = []
 
     def take_site(match: re.Match[str]) -> str:
-        scope = _normalize_scope(match.group(1))
+        raw = match.group(1)
+        scope = _normalize_scope(raw)
         if scope not in scopes:
             scopes.append(scope)
+        if raw.lstrip().startswith("*.") and f"*.{scope}" not in wildcard_scopes:
+            wildcard_scopes.append(f"*.{scope}")
         return " "
 
     text = _map_unquoted(original, _SITE_OPERATOR, take_site)
+    if _leftover_site_word(text):
+        raise FilterError(
+            "unsupported site: operator in query; use site:<host> or site:*.<domain>")
     if scopes:
         compiled.append("site")
 
@@ -285,6 +319,7 @@ def compile_query(query: str, filters: Optional[SearchFilters] = None) -> QueryP
         ranking_query=ranking_query,
         filters=merged,
         site_scopes=tuple(scopes),
+        wildcard_site_scopes=tuple(wildcard_scopes),
         exact_phrases=phrases,
         excluded_terms=excluded,
         compiled_operators=tuple(dict.fromkeys(compiled)),

@@ -118,15 +118,18 @@ class SearchEngine:
         synonyms: Optional[Dict[str, List[str]]] = None,
         quota: Optional[Any] = None,
         pacer: Optional[ProviderPacer] = None,
+        reranker_scorer: Optional[Any] = None,
     ) -> None:
         self.settings = settings
-        self.backends = backends or build_backends()
+        self.backends = backends or build_backends(
+            local_index_max_documents=getattr(settings, "local_index_max_documents", 10000))
         self.cache = cache or ResponseCache(enabled=settings.cache_enabled)
         self.gate = gate or ConcurrencyGate(settings.search_max_concurrent, settings.search_acquire_timeout_seconds)
         self.site_gate = site_gate or PerSiteConcurrencyGate(
             settings.search_per_site_concurrent, settings.search_acquire_timeout_seconds,
             limits=settings.search_provider_concurrency)
         self.pacer = pacer or ProviderPacer(settings.search_provider_min_intervals)
+        self._rerank_scorer = reranker_scorer
         self.synonyms = synonyms
         self.policy = RetryPolicy(settings.retry_max_attempts, settings.retry_base_delay_seconds,
                                   settings.retry_max_delay_seconds)
@@ -661,7 +664,23 @@ class SearchEngine:
 
         groups, dedup_log = dedup(filtered, self.settings.dedup_title_similarity,
                                   syndication=news_intent.is_news and self.settings.news_engines_enabled)
-        results = self._rank(question, groups, options.max_results)
+        rerank_diag: Dict[str, Any] = {}
+        results = self._rank(question, groups, options.max_results, rerank_diag)
+        # Belt and braces (T5): filtering already dropped off-scope hits, but
+        # no path may return a result that violates a `site:` scope while the
+        # response claims the scope was applied. Enforce it again on ranked
+        # output and attribute any drop to the scope.
+        if scope_scopes:
+            scoped = [r for r in results
+                      if any(scope_matches(r.url, s) for s in scope_scopes)]
+            if len(scoped) != len(results):
+                dropped_scope = len(results) - len(scoped)
+                filter_report["dropped_site_scope"] = (
+                    filter_report.get("dropped_site_scope", 0) + dropped_scope)
+                filter_report["dropped"] = filter_report.get("dropped", 0) + dropped_scope
+                results = scoped
+        if rerank_diag.get("enabled"):
+            filter_report["rerank"] = rerank_diag
 
         # Recent-news verification: read the top publisher pages to corroborate
         # the feed's publication date against the page's own metadata and to
@@ -678,6 +697,14 @@ class SearchEngine:
         global_budget_exhausted = any(o.kind == KIND_BUDGET_EXHAUSTED
                                       and getattr(o, "budget_scope", "") in ("", BUDGET_SEARCH) for o in outcomes)
         coverage = assess_coverage(question, results)
+        # Site-scope outcome (T5): a present scope that no returned result
+        # satisfies is an explicit failure, distinct from "no results exist".
+        site_satisfied = 0
+        site_outcome = "not_applicable"
+        if scope_scopes:
+            site_satisfied = sum(
+                1 for r in results if any(scope_matches(r.url, s) for s in scope_scopes))
+            site_outcome = "satisfied" if site_satisfied else "unsatisfied"
         if results:
             # Results are not the same as an answer. When nothing in the
             # result set addresses the question, the response must not
@@ -693,6 +720,11 @@ class SearchEngine:
             reason = "engines_failed"
         else:
             reason = "no_results"
+        if scope_scopes and not results and reason != KIND_BUDGET_EXHAUSTED:
+            # The caller must be able to distinguish "the web has nothing in
+            # this scope" from a plain empty web: the operator was honoured
+            # (everything off-scope was dropped) and nothing satisfied it.
+            reason = "site_scope_unsatisfied"
         shortfall = ""
         if 0 < len(results) < options.max_results:
             merges = sum(1 for e in dedup_log if e.get("action") == "merge")
@@ -708,9 +740,16 @@ class SearchEngine:
                 shortfall = "filtered"
             else:
                 shortfall = "exhausted"
+        if scope_scopes and not results:
+            shortfall = "site_scope_unsatisfied"
         summary = _summarize(question, results, outcomes, reason, filter_report)
         if shortfall:
             summary += f"; shortfall: {shortfall} ({len(results)}/{options.max_results})"
+        if scope_scopes:
+            summary += f"; site: scope {site_outcome} ({', '.join(scope_scopes)})"
+        if rerank_diag.get("enabled") and not rerank_diag.get("applied"):
+            summary += (f"; reranker unavailable ({rerank_diag.get('reason', '')}); "
+                        "ranking unchanged")
 
         # Answer coverage: retrieval completed is not the same as the question
         # being addressed. The verdict travels with the results.
@@ -797,6 +836,13 @@ class SearchEngine:
             "result_count": len(results),
             "constraints": verification_counts,
             "results": per_result_verification,
+            "site_scope": {
+                "scopes": list(scope_scopes),
+                "wildcard_scopes": list(query_plan.wildcard_site_scopes),
+                "outcome": site_outcome,
+                "satisfied_results": site_satisfied,
+                "returned_results": len(results),
+            },
         }
 
         return SearchResponse(
@@ -843,7 +889,10 @@ class SearchEngine:
     @staticmethod
     def _post_filter(hits: List[SearchHit], f: SearchFilters,
                      scope_domains: Sequence[str] = ()):
-        report: Dict[str, Any] = {"applied_post": [], "date_unknown_kept": 0, "dropped": 0}
+        report: Dict[str, Any] = {"applied_post": [], "date_unknown_kept": 0, "dropped": 0,
+                                  "dropped_site_scope": 0, "dropped_include_domains": 0,
+                                  "dropped_exclude_domains": 0, "dropped_file_type": 0,
+                                  "dropped_date": 0}
         if f.include_domains:
             report["applied_post"].append("include_domains")
         if scope_domains:
@@ -880,6 +929,7 @@ class SearchEngine:
                     # silently).
                     if f.exclude_unknown_dates:
                         report["dropped"] += 1
+                        report["dropped_date"] += 1
                         report["date_unknown_dropped"] = report.get("date_unknown_dropped", 0) + 1
                         continue
                     report["date_unknown_kept"] += 1
@@ -890,6 +940,7 @@ class SearchEngine:
                     except ValueError:
                         if f.exclude_unknown_dates:
                             report["dropped"] += 1
+                            report["dropped_date"] += 1
                             report["date_unknown_dropped"] = report.get("date_unknown_dropped", 0) + 1
                             continue
                         report["date_unknown_kept"] += 1
@@ -898,12 +949,14 @@ class SearchEngine:
                         if ((f.date_from and day < f.date_from)
                                 or (f.date_to and day > f.date_to)):
                             report["dropped"] += 1
+                            report["dropped_date"] += 1
                             continue
             kept.append(hit)
         return kept, report
 
     # ----------------------------------------------------------- ranking
-    def _rank(self, question: str, groups, max_results: int) -> List[RankedResult]:
+    def _rank(self, question: str, groups, max_results: int,
+              rerank_diag: Optional[Dict[str, Any]] = None) -> List[RankedResult]:
         s = self.settings
         intent = classify_query(question)
         news_intent = detect_news_intent(question)
@@ -1007,6 +1060,11 @@ class SearchEngine:
                 date_confidence=_date_confidence(hits) if is_news else "",
             ))
         ranked.sort(key=lambda r: (-r.score, r.url))
+        # Optional cross-encoder rerank (T8): blends into the combined score
+        # for the top candidates; combine()/relevance_gate() above still ran
+        # and their factors are preserved in score_breakdown.
+        if getattr(s, "search_rerank_enabled", False) and ranked:
+            self._apply_rerank(question, ranked, rerank_diag)
         # D5: Wikipedia is an entity/definition source. For procedure,
         # statistic, current-event, comparison and error questions it must not
         # fill the top slots with hub articles. Definitional/entity queries
@@ -1028,6 +1086,48 @@ class SearchEngine:
         # No backfill beyond the cap: a short, honest list (reported via the
         # D6 shortfall reason) beats filling a procedure slot with hubs.
         return capped[:max_results]
+
+    def _apply_rerank(self, question: str, ranked: List[RankedResult],
+                      diag: Optional[Dict[str, Any]]) -> None:
+        """Blend cross-encoder scores into the top candidates' scores.
+
+        Failure is never fatal: any scorer problem leaves `ranked` exactly
+        as the combined ranker produced it and records the reason in `diag`
+        (which the caller surfaces in the degradation block).
+        """
+        s = self.settings
+        top_n = max(1, int(getattr(s, "search_rerank_top_n", 50) or 50))
+        weight = float(getattr(s, "search_rerank_weight", 0.25) or 0.0)
+        weight = min(1.0, max(0.0, weight))
+        from .reranker import DEFAULT_MODEL, score_hits
+
+        model = str(getattr(s, "search_rerank_model", "") or DEFAULT_MODEL)
+        info: Dict[str, Any] = {"enabled": True, "applied": False,
+                                "model": model, "top_n": top_n, "weight": weight}
+        head = ranked[:top_n]
+        try:
+            scores = score_hits(question, head, top_n=top_n, model=model,
+                                scorer=getattr(self, "_rerank_scorer", None))
+        except Exception as exc:
+            info["reason"] = f"{type(exc).__name__}: {exc}"[:300]
+            if diag is not None:
+                diag.update(info)
+            return
+        for result, raw_score in zip(head, scores):
+            try:
+                value = float(raw_score)
+            except (TypeError, ValueError):
+                value = 0.0
+            if value != value or value in (float("inf"), float("-inf")):
+                value = 0.0
+            value = min(1.0, max(0.0, value))
+            result.score_breakdown["rerank"] = round(value, 4)
+            result.score = round(result.score + weight * value, 6)
+        ranked.sort(key=lambda r: (-r.score, r.url))
+        info["applied"] = True
+        info["reranked"] = len(head)
+        if diag is not None:
+            diag.update(info)
 
     # ------------------------------------------------------- news verification
     def _verify_news(self, question: str, results: List[RankedResult],
@@ -1363,6 +1463,13 @@ def conflict_report(response: "SearchResponse") -> Dict[str, Any]:
     return {"conflicts": conflicts, "sufficiency": sufficiency}
 
 
+def _report_rerank(response: "SearchResponse") -> Dict[str, Any]:
+    try:
+        return response.filters.get("report", {}).get("rerank") or {}
+    except AttributeError:
+        return {}
+
+
 def degradation_report(response: "SearchResponse") -> Dict[str, Any]:
     """Whether this result set is trustworthy, and why not.
 
@@ -1392,12 +1499,22 @@ def degradation_report(response: "SearchResponse") -> Dict[str, Any]:
     # and the surviving engine is a substitute rather than a general web index.
     filler_risk = degraded and bool(served) and served != sorted(
         {o.engine for o in response.outcomes})
+    site_scope: Dict[str, Any] = {}
+    try:
+        site_scope = (response.filters.get("query_plan", {}).get("verification", {})
+                      .get("site_scope") or {})
+    except AttributeError:
+        site_scope = {}
     report: Dict[str, Any] = {
         "degraded": degraded,
         "engines_served": served,
         "engines_impaired": sorted(set(impaired)),
         "reasons": reasons,
         "filler_risk": filler_risk,
+        "site_scope_outcome": site_scope.get("outcome", "not_applicable"),
+        "site_scopes": list(site_scope.get("scopes", [])),
+        "wildcard_site_scopes": list(site_scope.get("wildcard_scopes", [])),
+        "rerank": _report_rerank(response),
     }
     if degraded:
         report["summary"] = (
@@ -1471,5 +1588,7 @@ def to_artifacts(response: SearchResponse, question: str) -> List[Artifact]:
         ))
     return out
 
+
+__all__ = ["SearchEngine", "to_artifacts"]
 
 __all__ = ["SearchEngine", "to_artifacts"]
