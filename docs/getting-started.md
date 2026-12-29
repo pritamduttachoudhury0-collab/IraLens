@@ -115,6 +115,45 @@ window quota is skipped honestly rather than failing mid-run. Dead pages can
 be recovered from the Wayback Machine automatically (`wayback_fallback_enabled`,
 on by default) and always say `archive:wayback` with the capture date.
 
+### Self-hosted SearXNG (optional)
+
+IraLens bundles **no** default SearXNG instances: public instances vary in
+terms, uptime and privacy, so the lane stays empty until you point it at your
+own instance. (`iralens doctor` says `not_configured` for SearXNG until you
+do — it never reports the lane healthy while it has no instances.) The repo's
+`docker-compose.yml` already defines a private `searxng` service using
+`deploy/searxng/settings.yml`, and the IraLens container is wired to it
+(`IRALENS_SEARXNG_INSTANCES=http://searxng:8080`). For a host install, run the
+instance yourself:
+
+```bash
+docker run -d --name iralens-searxng -p 127.0.0.1:8888:8080 \
+  -v "$PWD/deploy/searxng/settings.yml:/etc/searxng/settings.yml:ro" \
+  docker.io/searxng/searxng:latest
+
+export IRALENS_SEARXNG_INSTANCES="http://127.0.0.1:8888"
+export IRALENS_ALLOWED_PRIVATE_HOSTS="127.0.0.1:8888"   # loopback/LAN only
+iralens doctor    # SearXNG line should now read: configured
+```
+
+Two details matter. First, set a real `secret_key` in your copy of the
+settings file before exposing the instance beyond loopback (the shipped
+`deploy/searxng/settings.yml` has a placeholder). Second, the instance must
+allow the **JSON** format — this is the most common misconfiguration, and many
+public instances disable it. In `settings.yml`:
+
+```yaml
+search:
+  formats:
+    - html
+    - json
+```
+
+The shipped `deploy/searxng/settings.yml` already enables JSON. `doctor` does
+not probe the network: `configured` means the instance URL is set, and the
+first real search proves reachability (per-instance failures are cooled down
+and reported, never hidden).
+
 ### Stealth, and answering a challenge
 
 `stealth=true` gives the browser engine one coherent identity for the whole

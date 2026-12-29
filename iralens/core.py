@@ -12,6 +12,7 @@ from __future__ import annotations
 import math
 import threading
 from contextlib import contextmanager
+from urllib.parse import urlsplit
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Callable, Dict, List, Optional, Union
@@ -60,6 +61,47 @@ def scan_artifact(artifact: Artifact) -> Artifact:
         if warning not in artifact.warnings:
             artifact.warnings.append(warning)
     return artifact
+
+
+def searxng_capability(settings: Any) -> Dict[str, Any]:
+    """The doctor capability line for the self-hosted SearXNG lane.
+
+    Honest by construction: with no instances configured the status is
+    `not_configured` — never `ok` — because the lane is pointed at nothing.
+    Doctor performs no network probe, so `configured` means exactly that an
+    instance is set; reachability is proven by an actual search (the backend
+    tracks per-instance health and cooldowns). Instance labels are
+    scheme+host(+port) only: credentials, paths and queries from a configured
+    value are never echoed into a report.
+    """
+    labels: List[str] = []
+    for instance in tuple(getattr(settings, "searxng_instances", ()) or ()):
+        text = str(instance).strip()
+        if not text:
+            continue
+        try:
+            parts = urlsplit(text if "://" in text else f"https://{text}")
+            host = parts.hostname or ""
+            port = parts.port
+        except ValueError:
+            labels.append("[unparseable instance]")
+            continue
+        if not host:
+            labels.append("[unparseable instance]")
+            continue
+        label = f"{parts.scheme.lower() or 'https'}://{host}"
+        if port:
+            label += f":{port}"
+        labels.append(label)
+    if not labels:
+        return {
+            "status": "not_configured", "configured": False, "instance_count": 0,
+            "instances": [],
+            "hint": ("set IRALENS_SEARXNG_INSTANCES to a private SearXNG instance "
+                     "(see docs/getting-started.md); no public instances are bundled"),
+        }
+    return {"status": "configured", "configured": True,
+            "instance_count": len(labels), "instances": labels}
 
 
 class Context:
@@ -798,6 +840,7 @@ class IraLens:
                             "no automatic solving, and only captcha/bot_challenge are eligible" if supported else
                             "the selected engine has not confirmed human handoff support")}
         return {"browser": engine_health, "pdf": pdf_health, "human_handoff": handoff,
+                "searxng": searxng_capability(settings),
                 "sources": self.source_status(), "providers": self.providers_status()}
 
     # ---------------------------------------------------------------- browser

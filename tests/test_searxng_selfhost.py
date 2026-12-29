@@ -164,3 +164,43 @@ def test_url_building_puts_the_query_where_searxng_expects_it():
     assert parsed.path == "/search"
     assert params["q"] == ["hello world"]
     assert params["format"] == ["json"]
+
+
+# ------------------------------------------------------------- doctor line
+def test_doctor_reports_searxng_not_configured_by_default(tmp_path, monkeypatch):
+    """The lane is pointed at nothing by default and must say so."""
+    monkeypatch.delenv("IRALENS_SEARXNG_INSTANCES", raising=False)
+    from iralens import IraLens
+    from iralens.config import Config
+
+    with IraLens(Config(tmp_path / "config.yaml")) as hil:
+        report = hil.doctor()
+    assert report["searxng"]["status"] == "not_configured"
+    assert report["searxng"]["configured"] is False
+    assert report["searxng"]["instance_count"] == 0
+    assert report["searxng"]["instances"] == []
+
+
+def test_doctor_reports_searxng_configured_when_instances_set(tmp_path, monkeypatch):
+    monkeypatch.delenv("IRALENS_SEARXNG_INSTANCES", raising=False)
+    from iralens import IraLens
+    from iralens.config import Config
+
+    with IraLens(Config(tmp_path / "config.yaml")) as hil:
+        hil.config.set("searxng_instances", "http://127.0.0.1:8888")
+        report = hil.doctor()
+    assert report["searxng"]["status"] == "configured"
+    assert report["searxng"]["configured"] is True
+    assert report["searxng"]["instances"] == ["http://127.0.0.1:8888"]
+
+
+def test_searxng_capability_never_echoes_credentials_or_paths():
+    from iralens.core import searxng_capability
+
+    class FakeSettings:
+        searxng_instances = ("https://user:pw@searx.example.org:8443/search?q=x",)
+
+    cap = searxng_capability(FakeSettings())
+    assert cap["status"] == "configured"
+    assert cap["instances"] == ["https://searx.example.org:8443"]
+    assert "pw" not in str(cap)
