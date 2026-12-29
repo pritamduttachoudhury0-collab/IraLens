@@ -78,12 +78,16 @@ The default chain is `bing -> mwmbl -> wikipedia -> semantic-search`:
   host is queried by default.
 - When SQLite FTS5 is available, **local-index** is appended as a last-resort
   candidate lane (explicit `options.engines` selections remain exact). It
-  stores up to 10,000 public-result metadata records in
-  `~/.iralens/state/search-index.sqlite3`: URL, title, snippet, source names,
-  and reported dates. It does not store queries or fetched page bodies. The
-  corpus may be stale and is not a substitute for live sources. Indexing is
-  best-effort; if FTS5 or a write is unavailable, ordinary search continues.
-  Select `local-index` explicitly to query it directly.
+  stores up to `local_index_max_documents` (default 10,000) public-result
+  metadata records in `~/.iralens/state/search-index.sqlite3`: URL, title,
+  snippet, source names, and reported dates. The index **persists across
+  runs**: every search ingests its public hits, so the corpus grows with use,
+  and when it exceeds the cap the least-recently-seen documents are evicted
+  first (re-indexing refreshes a document's last-seen time). It does not
+  store queries or fetched page bodies. The corpus may be stale and is not a
+  substitute for live sources. Indexing is best-effort; if FTS5 or a write is
+  unavailable, ordinary search continues. Select `local-index` explicitly to
+  query it directly.
 
 Within each query form, IraLens first requires the configured minimum number
 of result-producing providers, then checks the filtered candidate pool before
@@ -309,8 +313,8 @@ shared across processes and restarts:
 
 ## Concurrency
 
-The global gate allows 20 concurrent searches (`search_max_concurrent`) with
-an acquire timeout (`search_acquire_timeout_seconds`); a per-site gate
+The global gate allows 64 concurrent searches (`search_max_concurrent`) with
+a 60-second acquire timeout (`search_acquire_timeout_seconds`); a per-site gate
 (`search_per_site_concurrent`, default 3) keeps simultaneous connections to
 any single provider polite. Provider overrides (`search_provider_concurrency`)
 can be stricter, and `search_provider_min_intervals` spaces requests per lane.

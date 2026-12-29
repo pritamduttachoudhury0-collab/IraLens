@@ -647,13 +647,13 @@ class ProviderPacer:
 class PerSiteConcurrencyGate:
     """Polite concurrency gate per target host or engine name.
 
-    Ensures that while overall search concurrency can be high (e.g. 20+),
+    Ensures that while overall search concurrency can be high (e.g. 64),
     any single upstream search provider or site is accessed with polite
     bounded concurrency (e.g. 2-3 simultaneous connections) to prevent
     rate-limiting, bot challenges, or provider degradation.
     """
 
-    def __init__(self, limit: int = 3, acquire_timeout: float = 15.0,
+    def __init__(self, limit: int = 3, acquire_timeout: float = 60.0,
                  limits: Optional[Dict[str, int]] = None) -> None:
         self.limit = max(1, limit)
         self.acquire_timeout = acquire_timeout

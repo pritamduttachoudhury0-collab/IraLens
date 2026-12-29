@@ -619,7 +619,7 @@ def _loopback_host(host: str) -> bool:
 
 
 def create_server(host: str = "127.0.0.1", port: int = 8000, *,
-                  api_key: Optional[str] = None, max_workers: int = 32,
+                  api_key: Optional[str] = None, max_workers: int = 64,
                   service: Optional[APIService] = None) -> IraLensHTTPServer:
     key = api_key if api_key is not None else os.environ.get("IRALENS_API_KEY", "")
     if not _loopback_host(host) and not key:

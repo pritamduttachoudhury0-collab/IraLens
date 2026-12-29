@@ -5,8 +5,10 @@ import pytest
 from iralens.errors import OperationTimeoutError, SourceUnavailableError
 from iralens.reliability import (
     KIND_CAPTCHA, KIND_LAYOUT_CHANGED, KIND_RATE_LIMITED, KIND_TRANSIENT, KIND_UNAVAILABLE,
-    CircuitBreaker, RetryPolicy, call_with_retries, classify_block, failure_kind, is_transient,
+    CircuitBreaker, ConcurrencyGate, RetryPolicy, call_with_retries, classify_block, failure_kind,
+    is_transient,
 )
+from iralens.settings import Settings
 
 
 class Clock:
@@ -178,3 +180,32 @@ def test_persistent_breaker_rate_limit_opens_immediately_and_backs_off(tmp_path)
     assert breaker.allow("duckduckgo")
     breaker.record_failure("duckduckgo", kind=KIND_RATE_LIMITED)
     assert breaker.snapshot()["duckduckgo"]["cooldown_remaining_seconds"] == 120
+
+
+# ------------------------------------------------------- concurrency ceiling
+def test_settings_concurrency_defaults():
+    """The measured ceiling was ~2 req/s and the 15s acquire timeout produced
+    HTTP 503s at concurrency 20; the gate now admits 64 with a 60s wait. The
+    per-site politeness limit must NOT move: it protects upstream backends."""
+    settings = Settings()
+    assert settings.search_max_concurrent == 64
+    assert settings.search_acquire_timeout_seconds == 60
+    assert settings.search_per_site_concurrent == 3
+
+
+def test_gate_honours_new_settings_without_a_hard_cap():
+    settings = Settings()
+    # Short acquire timeout here only so the blocking assertion is fast; the
+    # limit under test is the settings value itself.
+    gate = ConcurrencyGate(settings.search_max_concurrent, 0.2)
+    assert gate.limit == 64
+    entered = [gate.__enter__() for _ in range(64)]   # all 64 slots acquired
+    try:
+        with pytest.raises(OperationTimeoutError):
+            gate.__enter__()                          # 65th blocks, then times out
+    finally:
+        for _ in entered:
+            gate.__exit__(None, None, None)
+    # Released slots are usable again.
+    with gate:
+        pass

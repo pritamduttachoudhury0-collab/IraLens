@@ -94,8 +94,9 @@ API runs with an identifying User-Agent and at least one second between
 requests in a process. It is narrow but contract-clear; it is not a general
 web index.
 
-**Twenty-way concurrency with politeness.** The global search gate allows 20
-concurrent searches (`search_max_concurrent`); a per-site gate
+**High concurrency with politeness.** The global search gate allows 64
+concurrent searches (`search_max_concurrent`, raised from 20 after the 15-second
+acquire timeout produced HTTP 503s under load; now 60 seconds); a per-site gate
 (`search_per_site_concurrent`, default 3) keeps simultaneous connections to
 any single provider polite, and a 300-second answer cache serves repeated
 queries before any engine slot is taken. Burst capacity and upstream

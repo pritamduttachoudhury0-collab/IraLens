@@ -69,12 +69,35 @@ class Settings:
     searxng_cooldown_seconds: float = 600.0   # a failed instance is skipped this long
     searxng_timeout_seconds: int = 20         # per-instance request budget
     # --- resource management -----------------------------------------------
-    search_max_concurrent: int = 20        # simultaneous searches on the shared engine (target 20+)
+    search_max_concurrent: int = 64        # simultaneous searches on the shared engine
     search_per_site_concurrent: int = 3    # polite per-site limit to protect upstream backends
     web_host_min_interval_seconds: float = 0.25  # minimum gap between requests to one host
     web_host_max_interval_seconds: float = 5.0   # ceiling for a server's Retry-After
-    search_acquire_timeout_seconds: int = 15
+    search_acquire_timeout_seconds: int = 60
     search_parallel_queries: bool = True   # used when adaptive query planning is disabled
+    #: Opt-in TLS/HTTP2 fingerprint impersonation for search-page fetches
+    #: (the optional `stealth` extra). Off by default; when the backend is
+    #: unavailable the standard SSRF-safe transport is used and the fallback
+    #: is recorded in fetch diagnostics. Never relaxes URL policy.
+    search_stealth_enabled: bool = False
+    # --- optional cross-encoder rerank (T8) -----------------------------------
+    # Off by default: ranking is then identical to the lexical ranker. When
+    # enabled, the top `search_rerank_top_n` candidates are scored by a local
+    # cross-encoder (optional `rerank` extra) and blended into the combined
+    # score with `search_rerank_weight`. Unavailable model/library => skipped
+    # and recorded in degradation, never an error.
+    search_rerank_enabled: bool = False
+    search_rerank_model: str = "BAAI/bge-reranker-v2-m3"
+    search_rerank_top_n: int = 50
+    search_rerank_weight: float = 0.25
+    # --- persistent local index (memory layer, T9) ---------------------------
+    # The SQLite/FTS5 candidate index persists at <state>/search-index.sqlite3
+    # across runs: every search ingests its public result metadata, so the
+    # corpus grows with use. Growth is bounded by this cap — when exceeded,
+    # the least-recently-seen documents are evicted first (re-indexing a
+    # document refreshes its last-seen time). Queries and page bodies are
+    # never stored.
+    local_index_max_documents: int = 10000
     # --- page reading --------------------------------------------------------
     read_max_bytes: int = 5 * 1024 * 1024        # general response cap
     read_pdf_max_bytes: int = 20 * 1024 * 1024  # only PDF MIME/paths; same time deadline
@@ -121,6 +144,12 @@ class Settings:
     news_verify_dates: bool = True
     #: How many top news candidates to read for date/topic verification.
     news_verify_top_n: int = 4
+    #: Resolve aggregator wrapper links (Google News / MSN) to the publisher
+    #: URL by following the redirect through the SSRF-safe transport. Off by
+    #: default: it costs one bounded request per unresolved aggregator hit.
+    #: Failures keep the aggregator URL, labelled in hit provenance — a
+    #: publisher URL is never fabricated.
+    news_resolve_publisher_urls: bool = False
     #: News ranking weight profile. For a news question, recency is part of
     #: relevance, so freshness carries far more weight than for an evergreen
     #: query (0.35 vs 0.20) and decays on the short news half-life. Publisher
@@ -219,6 +248,17 @@ class Settings:
         if not math.isfinite(search_timeout) or search_timeout <= 0:
             raise ValueError("search_timeout_seconds must be finite and positive")
         object.__setattr__(self, "search_timeout_seconds", search_timeout)
+        if int(self.search_rerank_top_n) < 1:
+            raise ValueError("search_rerank_top_n must be at least 1")
+        try:
+            rerank_weight = float(self.search_rerank_weight)
+        except (TypeError, ValueError, OverflowError):
+            raise ValueError("search_rerank_weight must be a finite number between 0 and 1") from None
+        if not math.isfinite(rerank_weight) or not 0.0 <= rerank_weight <= 1.0:
+            raise ValueError("search_rerank_weight must be a finite number between 0 and 1")
+        object.__setattr__(self, "search_rerank_weight", rerank_weight)
+        if int(self.local_index_max_documents) < 1:
+            raise ValueError("local_index_max_documents must be at least 1")
         for name, defaults, integer in (
             ("search_provider_timeouts", DEFAULT_PROVIDER_TIMEOUTS, False),
             ("search_provider_min_intervals", DEFAULT_PROVIDER_INTERVALS, False),
