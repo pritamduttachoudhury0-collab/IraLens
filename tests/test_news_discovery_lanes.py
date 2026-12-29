@@ -879,3 +879,147 @@ def test_story_functions_do_not_read_the_wall_clock(monkeypatch):
     assert timeline.first_report == "2026-11-02"
     signals = detect_trends("Assam floods", results, today=TODAY)
     assert signals[0].source_count == 3
+
+
+# ------------------------------------------------- aggregator URL resolution
+def _google_token(inner_url):
+    import base64
+
+    blob = b"\x08\x01\x12" + bytes([len(inner_url)]) + inner_url.encode()
+    return base64.urlsafe_b64encode(blob).decode().rstrip("=")
+
+
+class _FakeResolveResp:
+    def __init__(self, effective, body=b"<html><head><title>Story</title></head>"
+                                        b"<body>the article body</body></html>"):
+        self.effective_url = effective
+        self._body = body
+
+    def read(self, n=-1):
+        return self._body[:n] if n and n > 0 else self._body
+
+    def close(self):
+        pass
+
+
+def test_legacy_google_news_decode_still_works():
+    from iralens.search.engines.news_rss import decode_google_news_url
+
+    url = "https://news.google.com/rss/articles/" + _google_token(
+        "https://publisher.example/story") + "?oc=5"
+    assert decode_google_news_url(url) == "https://publisher.example/story"
+
+
+def test_undecodable_google_news_url_returned_unchanged():
+    from iralens.search.engines.news_rss import decode_google_news_url, resolve_news_url
+
+    url = "https://news.google.com/rss/articles/QWxhZGRpbjpvcGVuIHNlc2FtZQ?oc=5"
+    assert decode_google_news_url(url) == url
+    final, outcome = resolve_news_url(
+        url, opener=lambda u, timeout=None, headers=None: _FakeResolveResp(u))
+    assert (final, outcome) == (url, "unresolved")
+
+
+def test_msn_wrapper_param_decodes_offline():
+    from iralens.search.engines.news_rss import decode_msn_url
+
+    wrapped = ("https://www.msn.com/en-us/news/story?"
+               "url=https%3A%2F%2Fpublisher.example%2Fa")
+    assert decode_msn_url(wrapped) == "https://publisher.example/a"
+    bare = "https://www.msn.com/en-us/news/story/ar-AA123"
+    assert decode_msn_url(bare) == bare
+
+
+def test_resolve_news_url_follows_redirect_to_publisher():
+    from iralens.search.engines.news_rss import resolve_news_url
+
+    seen = []
+
+    def opener(url, timeout=None, headers=None):
+        seen.append(url)
+        return _FakeResolveResp("https://publisher.example/the-story")
+
+    agg = "https://news.google.com/rss/articles/ENCRYPTEDTOKEN?oc=5"
+    final, outcome = resolve_news_url(agg, timeout=3, opener=opener)
+    assert seen == [agg]
+    assert (final, outcome) == ("https://publisher.example/the-story", "redirect_resolved")
+
+
+def test_resolve_news_url_verification_wall_is_labelled_not_bypassed():
+    from iralens.search.engines.news_rss import resolve_news_url
+
+    def opener(url, timeout=None, headers=None):
+        raise VerificationRequiredError("wall", detail="challenge:captcha", url=url)
+
+    agg = "https://news.google.com/rss/articles/ENCRYPTEDTOKEN?oc=5"
+    final, outcome = resolve_news_url(agg, opener=opener)
+    assert (final, outcome) == (agg, "verification_required")
+
+
+def test_resolve_news_url_skips_non_aggregator_urls():
+    from iralens.search.engines.news_rss import resolve_news_url
+
+    def opener(url, timeout=None, headers=None):  # pragma: no cover - must not run
+        raise AssertionError("opener called for a publisher URL")
+
+    url = "https://publisher.example/direct"
+    assert resolve_news_url(url, opener=opener) == (url, "not_aggregator")
+
+
+_AGG_FEED = """<?xml version="1.0" encoding="UTF-8"?>
+<rss version="2.0"><channel><title>Top stories</title>
+<item><title>Assam floods displace thousands</title>
+<link>https://news.google.com/rss/articles/ENCRYPTEDTOKEN?oc=5</link>
+<description>Flood waters displaced thousands of residents in Barpeta.</description>
+<pubDate>Mon, 02 Nov 2026 08:00:00 GMT</pubDate></item>
+</channel></rss>"""
+
+
+def test_parse_records_publisher_resolution_in_provenance():
+    from iralens.search.engines.news_rss import decode_google_news_url, parse_news_rss
+
+    hits = parse_news_rss(
+        _AGG_FEED, "Assam floods", 5, engine="google-news",
+        unwrap=decode_google_news_url,
+        resolve=lambda u: ("https://publisher.example/floods", "redirect_resolved"))
+    assert hits[0].url == "https://publisher.example/floods"
+    assert hits[0].raw["aggregator_url"].startswith("https://news.google.com/")
+    assert hits[0].raw["resolved_publisher_url"] == "https://publisher.example/floods"
+    assert hits[0].raw["resolution"] == "redirect_resolved"
+
+
+def test_parse_unresolved_keeps_aggregator_url_labelled():
+    from iralens.search.engines.news_rss import decode_google_news_url, parse_news_rss
+
+    hits = parse_news_rss(
+        _AGG_FEED, "Assam floods", 5, engine="google-news",
+        unwrap=decode_google_news_url,
+        resolve=lambda u: (u, "unresolved"))
+    assert hits[0].url.startswith("https://news.google.com/")
+    assert hits[0].raw["resolution"] == "unresolved"
+    assert "resolved_publisher_url" not in hits[0].raw
+
+
+def test_parse_without_resolver_keeps_legacy_offline_behaviour():
+    from iralens.search.engines.news_rss import decode_google_news_url, parse_news_rss
+
+    hits = parse_news_rss(_AGG_FEED, "Assam floods", 5, engine="google-news",
+                          unwrap=decode_google_news_url)
+    assert hits[0].url.startswith("https://news.google.com/")
+    assert "resolution" not in hits[0].raw
+
+
+from .conftest import live  # noqa: E402
+
+
+@live
+def test_google_news_backend_live_returns_hits():
+    """Live sanity: the feed lane returns real article hits. Resolution of
+    aggregator links against current Google News formats is verified by
+    enabling `news_resolve_publisher_urls` and inspecting hit provenance."""
+    from iralens.search.engines.news_rss import GoogleNewsBackend
+
+    hits = GoogleNewsBackend().search("latest technology news",
+                                      SearchFilters.build(), 3, Context())
+    assert hits
+    assert all(h.url.startswith(("http://", "https://")) for h in hits)

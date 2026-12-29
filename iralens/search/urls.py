@@ -45,6 +45,16 @@ def unwrap_wrapper(url: str) -> str:
             for value in qs.get(key, []):
                 if value.startswith(("http://", "https://")):
                     return value
+    if host == "msn.com" or host.endswith(".msn.com"):
+        # MSN wrapper links sometimes carry the publisher URL in a query
+        # parameter; when they do, that written target is the source to cite.
+        # (news_rss.decode_msn_url mirrors this for feed hits and adds the
+        # network resolution step for links without a written target.)
+        qs = urllib.parse.parse_qs(parts.query)
+        for key in ("url", "u", "target", "link"):
+            for value in qs.get(key, []):
+                if value.startswith(("http://", "https://")):
+                    return value
     if host == "r.jina.ai":
         inner = urllib.parse.urlunsplit(("", "", parts.path.lstrip("/"), parts.query, ""))
         if inner.startswith(("http://", "https://")):

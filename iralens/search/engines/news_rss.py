@@ -28,7 +28,8 @@ import urllib.parse
 from typing import Any, Callable, List, Optional
 from xml.etree import ElementTree as ET
 
-from ...errors import SourceUnavailableError
+from ... import challenge as _challenge
+from ...errors import SourceUnavailableError, VerificationRequiredError
 from ...fetch import fetch_url_text
 from ...reliability import HOST_RATE_LIMITER
 from ...search.schema import SearchFilters, SearchHit
@@ -100,6 +101,110 @@ def decode_google_news_url(url: str) -> str:
     return url
 
 
+def _host_of(url: str) -> str:
+    try:
+        return (urllib.parse.urlsplit(url).hostname or "").lower().rstrip(".")
+    except ValueError:
+        return ""
+
+
+def is_aggregator_url(url: str) -> bool:
+    """True for wrapper links that are not themselves the article.
+
+    Google News article links and MSN wrapper links cannot be cited as the
+    publisher source: reading them yields the aggregator, not the story.
+    """
+    host = _host_of(url)
+    return host.endswith("news.google.com") or host == "msn.com" or host.endswith(".msn.com")
+
+
+def decode_msn_url(url: str) -> str:
+    """MSN wrapper links carrying the publisher URL in a query parameter.
+
+    When a `url`/`u`/`target`/`link` parameter holds an http(s) URL, return
+    it; otherwise return the input unchanged. Pure and offline — never
+    guesses a publisher URL that is not written in the link itself.
+    """
+    host = _host_of(url)
+    if not (host == "msn.com" or host.endswith(".msn.com")):
+        return url
+    try:
+        qs = urllib.parse.parse_qs(urllib.parse.urlsplit(url).query)
+    except ValueError:
+        return url
+    for key in ("url", "u", "target", "link"):
+        for value in qs.get(key, []):
+            if value.startswith(("http://", "https://")):
+                return value
+    return url
+
+
+def _follow_redirects(url: str, *, timeout: float = 10, opener=None) -> str:
+    """GET *url* through the SSRF-safe transport; return the final URL.
+
+    Only the head of the body is read (enough to recognise a human-
+    verification wall, which is reported as `VerificationRequiredError` —
+    never bypassed). The opener is injectable for offline tests.
+    """
+    from ...security import safe_urlopen
+
+    open_fn = opener or safe_urlopen
+    resp = open_fn(url, timeout=timeout, headers={"User-Agent": _USER_AGENT})
+    try:
+        head = b""
+        try:
+            head = resp.read(8192) or b""
+        except Exception:
+            head = b""
+        if head:
+            text = head.decode("utf-8", errors="replace")
+            lowered = text[:4096].lstrip().lower()
+            if lowered.startswith(("<!doctype html", "<html")) or "<html" in lowered:
+                verdict = _challenge.detect(head)
+                if verdict.confident:
+                    raise VerificationRequiredError(
+                        "the site asked for human verification instead of serving the page",
+                        hint=("this is a check for a person; it is reported, not bypassed. "
+                              "Use another source, or open the page in your own browser"),
+                        detail=f"challenge:{verdict.kind}", verdict=verdict, url=url,
+                    )
+        return str(getattr(resp, "effective_url", "") or url)
+    finally:
+        close = getattr(resp, "close", None)
+        if callable(close):
+            try:
+                close()
+            except Exception:
+                pass
+
+
+def resolve_news_url(url: str, *, timeout: float = 10, opener=None) -> tuple:
+    """Resolve an aggregator link to its publisher URL when honestly possible.
+
+    Returns ``(final_url, outcome)`` where outcome is one of
+    `not_aggregator`, `offline_decoded`, `redirect_resolved`,
+    `verification_required`, or `unresolved`. On any failure the original
+    URL is returned unchanged — the encrypted Google News form is not
+    cracked and a publisher URL is never fabricated.
+    """
+    if not is_aggregator_url(url):
+        return url, "not_aggregator"
+    for decoder in (decode_google_news_url, decode_msn_url):
+        decoded = decoder(url)
+        if decoded != url:
+            return decoded, "offline_decoded"
+    try:
+        final = _follow_redirects(url, timeout=timeout, opener=opener)
+    except VerificationRequiredError:
+        return url, "verification_required"
+    except Exception:
+        return url, "unresolved"
+    if final and final != url and final.startswith(("http://", "https://")) \
+            and not is_aggregator_url(final):
+        return final, "redirect_resolved"
+    return url, "unresolved"
+
+
 # --------------------------------------------------------------------------- #
 # Pure RSS parsing
 # --------------------------------------------------------------------------- #
@@ -165,10 +270,15 @@ def _item_source(item: ET.Element) -> str:
 
 
 def parse_news_rss(xml: str, query: str, limit: int, *, engine: str,
-                   unwrap=None) -> List[SearchHit]:
+                   unwrap=None, resolve=None) -> List[SearchHit]:
     """Parse a news RSS/Atom feed into normalized hits with publication dates.
 
     ``unwrap`` decodes a provider click-wrapper to the direct publisher URL.
+    ``resolve`` (optional) turns a still-aggregator link into its publisher
+    URL; it is the only network-capable step and stays off unless the caller
+    supplies it. Resolved hits record `aggregator_url`,
+    `resolved_publisher_url` and `resolution` in provenance; unresolved hits
+    keep the aggregator URL labelled `resolution` — never a fabricated URL.
     The feed ``pubDate`` becomes ``published_at`` with ``date_kind =
     "publication"`` and ``date_evidence = "rss:pubDate"`` — the publisher's
     stated time, to be corroborated against the page when read.
@@ -186,6 +296,20 @@ def parse_news_rss(xml: str, query: str, limit: int, *, engine: str,
             continue
         if unwrap is not None:
             link = unwrap(link)
+        aggregator_url = ""
+        resolution = ""
+        if resolve is not None and is_aggregator_url(link):
+            try:
+                final, outcome = resolve(link)
+            except Exception:
+                final, outcome = link, "unresolved"
+            resolution = outcome or "unresolved"
+            aggregator_url = link
+            if final != link and final.startswith(("http://", "https://")) \
+                    and not is_aggregator_url(final):
+                link = final
+            else:
+                resolution = resolution if resolution != "redirect_resolved" else "unresolved"
         try:
             parts = urllib.parse.urlsplit(link)
         except ValueError:
@@ -201,6 +325,11 @@ def parse_news_rss(xml: str, query: str, limit: int, *, engine: str,
         raw = {"provider": engine, "feed_pubdate": pub_raw}
         if source:
             raw["publisher"] = source
+        if aggregator_url:
+            raw["aggregator_url"] = aggregator_url
+            raw["resolution"] = resolution
+            if link != aggregator_url:
+                raw["resolved_publisher_url"] = link
         hits.append(SearchHit(
             title=title[:240], url=link, snippet=snippet[:400], engine=engine,
             position=len(hits) + 1, published_at=published, query=query, raw=raw,
@@ -222,6 +351,9 @@ class _NewsRssBackend(SearchBackend):
     host = ""
     extra_params: dict = {}
     unwrap: Callable[[str], str] = staticmethod(lambda u: u)
+    #: Whether still-aggregator links may be resolved over the network when
+    #: the operator enables `news_resolve_publisher_urls`.
+    resolve_publishers = False
 
     handled = {"date_from": POST, "date_to": POST, "include_domains": POST,
                "exclude_domains": POST, "file_type": UNSUPPORTED,
@@ -265,7 +397,17 @@ class _NewsRssBackend(SearchBackend):
         if not xml or not xml.strip():
             raise SourceUnavailableError(f"{self.name} returned an empty feed",
                                          detail="empty_feed")
-        return parse_news_rss(xml, query, max(1, limit), engine=self.name, unwrap=self.unwrap)
+        resolver = None
+        if self.resolve_publishers and settings is not None:
+            try:
+                from ...settings import Settings as _Settings
+
+                if _Settings.from_config(settings).news_resolve_publisher_urls:
+                    resolver = resolve_news_url
+            except Exception:
+                resolver = None
+        return parse_news_rss(xml, query, max(1, limit), engine=self.name,
+                              unwrap=self.unwrap, resolve=resolver)
 
 
 class BingNewsBackend(_NewsRssBackend):
@@ -292,6 +434,7 @@ class GoogleNewsBackend(_NewsRssBackend):
     endpoint = GOOGLE_NEWS_ENDPOINT
     host = "news.google.com"
     unwrap = staticmethod(decode_google_news_url)
+    resolve_publishers = True
 
     def _params(self, query: str, filters: SearchFilters, limit: int) -> dict:
         q = query
@@ -312,5 +455,6 @@ class GoogleNewsBackend(_NewsRssBackend):
 
 __all__ = [
     "BingNewsBackend", "GoogleNewsBackend", "parse_news_rss",
-    "decode_bing_apiclick", "decode_google_news_url",
+    "decode_bing_apiclick", "decode_google_news_url", "decode_msn_url",
+    "is_aggregator_url", "resolve_news_url",
 ]
