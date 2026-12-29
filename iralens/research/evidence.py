@@ -11,7 +11,9 @@ checks (contradictions.py).
 
 from __future__ import annotations
 
+import math
 import re
+from collections import Counter
 from datetime import date
 from typing import Any, Dict, List, Optional, Sequence, Set, Tuple
 
@@ -136,24 +138,76 @@ def _measurements(sentence: str) -> List[str]:
     return out
 
 
+_YEAR = re.compile(r"\b(?:19|20)\d{2}\b")
+
+
+def _named_entity_count(sentence: str) -> int:
+    """Capitalized mid-sentence tokens: a cheap named-entity signal."""
+    tokens = re.findall(r"[A-Za-z][A-Za-z'\-]*", sentence)
+    return sum(1 for tok in tokens[1:]
+               if tok[:1].isupper() and tok.lower() not in STOPWORDS)
+
+
 def extract_claims(question: str, text: str, limit: int = 10) -> List[Dict[str, Any]]:
-    """Sentences that mention the question's terms, as claim candidates."""
+    """Sentences relevant to *question*, best first — not document order.
+
+    The previous implementation took the first `limit` sentences sharing
+    *any* term with the question, so marketing copy at the top of a page
+    outranked the sentence that actually answered it. Now every candidate is
+    collected first and scored:
+
+    * overlap is weighted by term specificity (smoothed document frequency
+      within this text): a term repeated in every sentence carries little
+      information, the question's distinguishing term carries most;
+    * a lone weak match (weighted coverage below the floor, single term) is
+      noise, not a claim, and is dropped rather than padded in;
+    * measurements, a year the question itself names, and named entities add
+      a small bonus — an answering sentence usually has one of them.
+
+    The returned dict shape is unchanged (`text`, `subject_terms`, `numbers`,
+    `negated`) so synthesis and contradiction checks are unaffected. The path
+    stays deterministic and dependency-free.
+    """
     q = question_terms(question)
-    found: List[Dict[str, object]] = []
-    for sentence in split_sentences(text):
-        terms = content_terms(sentence)
-        if not q & set(terms):
+    if not q or limit <= 0:
+        return []
+    sentences = split_sentences(text)
+    sentence_terms = [content_terms(sentence) for sentence in sentences]
+    df: Counter = Counter()
+    for terms in sentence_terms:
+        for term in q & set(terms):
+            df[term] += 1
+    n = max(1, len(sentences))
+
+    def idf(term: str) -> float:
+        return math.log(1.0 + n / (1.0 + df.get(term, 0)))
+
+    total_weight = sum(idf(term) for term in q) or 1.0
+    question_years = set(_YEAR.findall(question or ""))
+    scored: List[Tuple[float, int, int, Dict[str, Any]]] = []
+    for index, (sentence, terms) in enumerate(zip(sentences, sentence_terms)):
+        matched = q & set(terms)
+        if not matched:
             continue
+        coverage = sum(idf(term) for term in matched) / total_weight
+        if coverage < 0.15 and len(matched) < 2:
+            continue
+        numbers = _measurements(sentence)
+        score = coverage
+        if numbers:
+            score += 0.10
+        if question_years and question_years & set(_YEAR.findall(sentence)):
+            score += 0.10
+        score += 0.02 * min(3, _named_entity_count(sentence))
         low_tokens = {t.lower().strip("'") for t in re.findall(r"[A-Za-z']+", sentence)}
-        found.append({
+        scored.append((score, len(matched), index, {
             "text": sentence,
             "subject_terms": terms[:8],
-            "numbers": _measurements(sentence),
+            "numbers": numbers,
             "negated": bool(low_tokens & _NEGATION),
-        })
-        if len(found) >= limit:
-            break
-    return found
+        }))
+    scored.sort(key=lambda item: (-item[0], -item[1], item[2]))
+    return [item[3] for item in scored[:limit]]
 
 
 def jaccard(a: Sequence[str], b: Sequence[str]) -> float:

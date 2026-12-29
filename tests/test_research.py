@@ -422,3 +422,45 @@ def test_claims_are_prose_not_markup():
     assert any(s.startswith("The headless browser runs") for s in out)
     assert any(s.startswith("Pure headless mode") for s in out)
     assert any("the project site" in s and "http" not in s for s in out)
+
+
+# ------------------------------------------------- claim relevance ordering
+_MARKETING = (
+    "Our solar panels recycling program leads the solar market with affordable "
+    "solar panels for every home and business today. "
+    "Choose our solar panels for your roof and save money every single month "
+    "with generous solar panel offers. "
+    "The company sells solar panels and solar lanterns and installs solar "
+    "panels across the entire sunny region. "
+    "Happy customers praise our solar panels service and our solar panels "
+    "warranty covers every panel for years. "
+    "Visit our stall to see solar panels deals and compare solar panels "
+    "prices before the season ends soon."
+)
+_RELEVANT = ("Commercial solar panels reach a record efficiency of 24.5 percent "
+             "in large scale 2025 tests reported widely.")
+
+
+def test_extract_claims_ranks_relevant_sentence_above_early_marketing_copy():
+    """Document order must not win: the answering sentence is last on the
+    page and shares little vocabulary with the earlier marketing copy, yet
+    it has to be selected within a small limit and ranked first."""
+    question = "What efficiency did solar panels reach in 2025?"
+    claims = extract_claims(question, _MARKETING + " " + _RELEVANT, limit=3)
+    assert claims, "the relevant sentence must survive the limit"
+    assert "efficiency" in claims[0]["text"]
+    assert claims[0]["numbers"] == ["24.5"]
+    assert set(claims[0]) == {"text", "subject_terms", "numbers", "negated"}
+
+
+def test_extract_claims_does_not_pad_with_weak_generic_matches():
+    """A page whose sentences share only one common question term with the
+    question has no claim to offer; returning filler would be worse than
+    returning nothing."""
+    question = "What efficiency did solar panels reach in 2025?"
+    weak = " ".join(
+        f"Our bright solar lanterns model {i} illuminate gardens and pathways "
+        f"during every summer evening outdoors."
+        for i in range(12))
+    claims = extract_claims(question, weak, limit=10)
+    assert claims == []
