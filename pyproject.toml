@@ -48,6 +48,10 @@ dev = ["pytest>=8.0", "ruff>=0.5", "mypy>=1.10", "pytest-cov>=5.0"]
 # stealth tier. Without it the engine still works and reports the
 # capability as unavailable rather than pretending.
 stealth = ["curl_cffi>=0.7"]
+# Optional: local cross-encoder reranking (search_rerank_enabled). Off by
+# default; without it ranking is exactly the lexical ranker. The model
+# (BAAI/bge-reranker-v2-m3) downloads once on first use.
+rerank = ["sentence-transformers>=3.0"]
 
 [project.scripts]
 iralens = "iralens.cli:main"
