@@ -233,3 +233,151 @@ def test_serp_policy_block_never_falls_back(monkeypatch):
     with pytest.raises(SecurityBlockedError):
         fetch_serp_html(EngineCtx(engine), "http://10.0.0.1/serp", 10)
     assert engine.navigated == []
+
+
+# ---------------------------------------------- stealth (curl_cffi) transport
+class FakeCurlResponse:
+    def __init__(self, body=b"<html>serp via curl</html>", status=200, headers=None):
+        self._body = body
+        self.status_code = status
+        self.headers = headers or {}
+        self.reason = "OK"
+
+    def iter_content(self, chunk_size=64 * 1024):
+        for i in range(0, len(self._body), chunk_size):
+            yield self._body[i:i + chunk_size]
+
+    def close(self):
+        pass
+
+
+class FakeCurlSession:
+    def __init__(self, *responses):
+        self.calls = []
+        self._responses = list(responses) or [FakeCurlResponse()]
+
+    def request(self, method, url, headers=None, data=None, timeout=None,
+                allow_redirects=False, stream=False, resolve=None):
+        self.calls.append({"method": method, "url": url, "headers": headers,
+                           "data": data, "timeout": timeout,
+                           "allow_redirects": allow_redirects, "resolve": resolve})
+        if len(self._responses) > 1:
+            return self._responses.pop(0)
+        return self._responses[0]
+
+    def close(self):
+        pass
+
+
+def _patch_curl(monkeypatch, session=None, error=None, target="chrome124"):
+    from iralens._internal.browser_engine import transport as transport_mod
+
+    def fake_make(major=None):
+        return session, error, target
+
+    monkeypatch.setattr(transport_mod, "_make_curl_session", fake_make)
+
+
+def test_stealth_setting_defaults_off():
+    from iralens.settings import Settings
+
+    assert Settings().search_stealth_enabled is False
+
+
+def test_stealth_routes_through_curl_session_when_available(monkeypatch):
+    session = FakeCurlSession()
+    _patch_curl(monkeypatch, session=session)
+    diagnostics = {}
+    html = fetch_search_page("https://example.org/serp", stealth=True,
+                             diagnostics=diagnostics)
+    assert html == "<html>serp via curl</html>"
+    assert len(session.calls) == 1
+    call = session.calls[0]
+    assert call["url"] == "https://example.org/serp"
+    assert call["allow_redirects"] is False          # hops validated by IraLens
+    assert "Mozilla" in call["headers"]["User-Agent"]
+    assert diagnostics["stealth"]["applied"] is True
+    assert diagnostics["stealth"]["requested"] is True
+    assert diagnostics["stealth"]["impersonate"] == "chrome124"
+
+
+def test_stealth_falls_back_and_records_when_backend_missing(monkeypatch):
+    _patch_curl(monkeypatch, session=None,
+                error="curl_cffi is not installed (ImportError)")
+    _patch(monkeypatch, response=FakeResponse(b"<html>plain</html>"))
+    diagnostics = {}
+    html = fetch_search_page("https://example.org/serp", stealth=True,
+                             diagnostics=diagnostics)
+    assert html == "<html>plain</html>"
+    assert diagnostics["stealth"]["applied"] is False
+    assert "not installed" in diagnostics["stealth"]["reason"]
+
+
+def test_stealth_falls_back_when_builder_raises(monkeypatch):
+    """Stealth requested but unavailable must never raise out of the fetch."""
+    from iralens._internal.browser_engine import transport as transport_mod
+
+    def boom(major=None):
+        raise ImportError("No module named 'curl_cffi'")
+
+    monkeypatch.setattr(transport_mod, "_make_curl_session", boom)
+    _patch(monkeypatch, response=FakeResponse(b"<html>plain</html>"))
+    diagnostics = {}
+    assert fetch_search_page("https://example.org/serp", stealth=True,
+                             diagnostics=diagnostics) == "<html>plain</html>"
+    assert diagnostics["stealth"]["applied"] is False
+
+
+def test_stealth_ssrf_rejected_before_any_curl_request(monkeypatch):
+    session = FakeCurlSession()
+    _patch_curl(monkeypatch, session=session)
+    with pytest.raises(ValueError):
+        fetch_search_page("https://127.0.0.1/serp", stealth=True)
+    assert session.calls == []               # policy runs before transport
+    # The standard path rejects the same target the same way.
+    with pytest.raises(ValueError):
+        fetch_search_page("http://127.0.0.1/serp", stealth=False)
+
+
+def test_stealth_redirect_to_private_target_rejected(monkeypatch):
+    session = FakeCurlSession(FakeCurlResponse(
+        b"", status=302, headers={"Location": "http://127.0.0.1/evil"}),
+        FakeCurlResponse())
+    _patch_curl(monkeypatch, session=session)
+    with pytest.raises((ValueError, SecurityBlockedError)):
+        fetch_search_page("https://example.org/serp", stealth=True)
+    assert len(session.calls) == 1           # second hop never requested
+
+
+def test_stealth_redirect_downgrade_rejected(monkeypatch):
+    session = FakeCurlSession(FakeCurlResponse(
+        b"", status=302, headers={"Location": "http://example.org/plain"}),
+        FakeCurlResponse())
+    _patch_curl(monkeypatch, session=session)
+    with pytest.raises(SecurityBlockedError):
+        fetch_search_page("https://example.org/serp", stealth=True)
+    assert len(session.calls) == 1
+
+
+def test_stealth_byte_cap_still_enforced(monkeypatch):
+    session = FakeCurlSession(FakeCurlResponse(b"x" * 4096))
+    _patch_curl(monkeypatch, session=session)
+    with pytest.raises(ExtractionError) as exc:
+        fetch_search_page("https://example.org/serp", stealth=True, max_bytes=1024)
+    assert exc.value.detail == "response_too_large"
+
+
+def test_stealth_env_opt_in(monkeypatch):
+    session = FakeCurlSession()
+    _patch_curl(monkeypatch, session=session)
+    monkeypatch.setenv("IRALENS_SEARCH_STEALTH_ENABLED", "true")
+    assert "curl" in fetch_search_page("https://example.org/serp")
+    assert session.calls
+
+
+def test_stealth_off_by_default_uses_standard_transport(monkeypatch):
+    session = FakeCurlSession()
+    _patch_curl(monkeypatch, session=session)
+    _patch(monkeypatch, response=FakeResponse(b"<html>plain</html>"))
+    assert fetch_search_page("https://example.org/serp") == "<html>plain</html>"
+    assert session.calls == []

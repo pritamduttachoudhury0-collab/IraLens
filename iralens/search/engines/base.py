@@ -138,7 +138,8 @@ def fetch_rendered_html(context: Any, url: str, timeout: float) -> str:
         return as_html(engine.evaluate_js("document.documentElement.outerHTML"))
 
 
-def fetch_serp_html(context: Any, url: str, timeout: float) -> str:
+def fetch_serp_html(context: Any, url: str, timeout: float,
+                    diagnostics: Any = None) -> str:
     """SERP HTML for one URL: direct HTTP first, rendered engine as fallback.
 
     free engines fetch results pages directly over SSRF-safe HTTP, so
@@ -149,13 +150,27 @@ def fetch_serp_html(context: Any, url: str, timeout: float) -> str:
 
     A policy block (SSRF / invalid URL) is never routed around: it propagates
     immediately instead of being retried through another transport.
+
+    The `search_stealth_enabled` setting (when the context carries a config)
+    opts the direct fetch into curl_cffi impersonation; without the optional
+    backend the fetch layer falls back and records it in `diagnostics`.
     """
     from ...errors import RateLimitedError, SecurityBlockedError
     from ...fetch import fetch_search_page
 
+    stealth = None
+    config = getattr(context, "config", None)
+    if config is not None:
+        try:
+            from ...settings import Settings
+
+            stealth = bool(Settings.from_config(config).search_stealth_enabled)
+        except Exception:
+            stealth = None
     deadline = time.monotonic() + max(0.001, timeout)
     try:
-        html = fetch_search_page(url, timeout=timeout)
+        html = fetch_search_page(url, timeout=timeout, stealth=stealth,
+                                 diagnostics=diagnostics)
     except (ValueError, SecurityBlockedError, RateLimitedError):
         raise
     except Exception as direct_exc:
