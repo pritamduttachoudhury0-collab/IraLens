@@ -199,3 +199,43 @@ def test_backend_is_registered_and_search_ingestion_is_best_effort(tmp_path, mon
     response = engine.search("solar research", options=SearchOptions(
         engines=("bing",), reformulate=False, cache="bypass"))
     assert response.results
+
+
+# ---------------------------------------------------------- persistence (T9)
+def test_index_memory_persists_across_instances_and_reports_count(tmp_path):
+    """The memory layer is one file: a fresh instance on the same path sees
+    everything a previous process indexed."""
+    path = tmp_path / "memory.sqlite3"
+    first = SQLiteSearchIndex(path, max_documents=100)
+    assert first.document_count() == 0
+    first.add_hits([
+        hit("https://a.example.org/one", "Solar one", "Solar energy research one."),
+        hit("https://b.example.org/two", "Solar two", "Solar energy research two."),
+    ])
+    assert first.document_count() == 2
+
+    second = SQLiteSearchIndex(path, max_documents=100)
+    assert second.document_count() == 2
+    assert {r.url for r in second.search("solar energy research", 10)} == {
+        "https://a.example.org/one", "https://b.example.org/two"}
+
+
+def test_eviction_respects_the_configured_cap_via_document_count(tmp_path):
+    index = SQLiteSearchIndex(tmp_path / "index.sqlite3", max_documents=2)
+    for i in range(5):
+        index.add_hits([hit(f"https://x{i}.example.org/doc{i}", f"Solar doc {i}",
+                            f"Solar energy document number {i}.")])
+        assert index.document_count() <= 2
+    assert index.document_count() == 2
+
+
+def test_settings_cap_reaches_the_default_backend(tmp_path):
+    settings = Settings(search_engines=("bing",), local_index_max_documents=7)
+    engine = SearchEngine(settings, cache=ResponseCache(tmp_path / "cache"),
+                          gate=ConcurrencyGate(1, 1.0))
+    assert engine.backends["local-index"].index.max_documents == 7
+
+
+def test_settings_cap_must_be_positive():
+    with pytest.raises(ValueError, match="local_index_max_documents"):
+        Settings(local_index_max_documents=0)

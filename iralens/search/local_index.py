@@ -1,6 +1,16 @@
 # -*- coding: utf-8 -*-
 """Small, persistent local candidate index backed by SQLite FTS5.
 
+Persistence is explicit: the index lives in one SQLite file under the state
+directory (`search-index.sqlite3`) and survives across processes and runs —
+two `SQLiteSearchIndex` instances opened on the same path see the same
+corpus. Growth is deliberate: the search engine ingests the public result
+metadata of every search it runs, so the corpus accumulates what the web
+actually returned. Growth is bounded by `max_documents` (settings:
+`local_index_max_documents`, default 10000): when an ingest would exceed the
+cap, the least-recently-seen documents are evicted first, and re-indexing a
+document refreshes its last-seen time, so actively useful entries survive.
+
 Only public search-result metadata is stored (URL, title, snippet, source
 names and reported dates). Queries and fetched page contents are never stored.
 The local corpus is bounded and may be stale; it is a supplementary candidate
@@ -179,6 +189,16 @@ class SQLiteSearchIndex:
             raise
         finally:
             db.close()
+
+    def document_count(self) -> int:
+        """Indexed document count (0 when no index file exists yet)."""
+        if not self.path.exists():
+            return 0
+        try:
+            with self._connection() as db:
+                return int(db.execute("SELECT count(*) FROM documents").fetchone()[0])
+        except (OSError, sqlite3.Error, SourceUnavailableError):
+            return 0
 
     def revision(self) -> int:
         if not self.path.exists():

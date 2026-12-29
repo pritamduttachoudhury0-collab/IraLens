@@ -23,7 +23,7 @@ from .paid_backup import PaidSearchBackupBackend
 from .searxng import SearxngBackend
 from .stackexchange import StackExchangeBackend
 from .wikipedia import WikipediaBackend
-from ..local_index import LocalIndexBackend
+from ..local_index import _DEFAULT_MAX_DOCUMENTS, LocalIndexBackend
 
 #: Legacy names from the IraLens `search(backend=...)` API map to chains.
 LEGACY_ALIASES: Dict[str, tuple] = {
@@ -35,7 +35,7 @@ LEGACY_ALIASES: Dict[str, tuple] = {
 }
 
 
-def build_backends() -> Dict[str, SearchBackend]:
+def build_backends(local_index_max_documents: int = _DEFAULT_MAX_DOCUMENTS) -> Dict[str, SearchBackend]:
     # Mojeek and Google public HTML remain explicit opt-ins; Brave public
     # HTML is an independent keyless default lane, separate from the keyed API.
     backends = (ExaBackend(), DuckDuckGoBackend(), SearxngBackend(), BingBackend(),
@@ -44,7 +44,8 @@ def build_backends() -> Dict[str, SearchBackend]:
                 CrossrefBackend(), ArxivBackend(), StackExchangeBackend(),
                 GitHubSearchBackend(), GdeltBackend(),
                 BingNewsBackend(), GoogleNewsBackend(),
-                PublisherFeedsBackend(), SitemapsBackend(), LocalIndexBackend())
+                PublisherFeedsBackend(), SitemapsBackend(),
+                LocalIndexBackend(max_documents=local_index_max_documents))
     merged: Dict[str, SearchBackend] = {b.name: b for b in backends}
     # Provider-mesh lanes (M1): free-tier APIs (optional keys), keyless
     # independent indexes, and the Common Crawl URL index. They join a chain
