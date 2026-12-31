@@ -1,0 +1,17 @@
+{
+  "lane": "common-crawl",
+  "query": "site:example.com test",
+  "ok": false,
+  "request": {
+    "url": "https://index.commoncrawl.org/CC-MAIN-2025-30-index?url=example.com%2F%2A&matchType=domain&output=json&limit=15&filter=status%3A200",
+    "headers": {
+      "User-Agent": "IraLens/0.1"
+    },
+    "body": "",
+    "timeout": 20
+  },
+  "response": "",
+  "reason": "source_unavailable",
+  "detail": "<urlopen error [Errno 111] Connection refused>",
+  "captured_at": "2026-12-31T10:44:53.025309+00:00"
+}
