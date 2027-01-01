@@ -61,6 +61,9 @@ class ParsedPage:
     block: Optional[str] = None
     looks_like_serp: bool = False
     empty: bool = False
+    #: "primary" | "degraded_parse" | "" (no hits). Lets the caller tell
+    #: full-fidelity Bing markup from results recovered by the fallback pass.
+    parse_strategy: str = ""
 
 
 class _BingParser(HTMLParser):
@@ -141,6 +144,79 @@ class _BingParser(HTMLParser):
             self._stack[-1].children.append(data)
 
 
+
+class _TreeBuilder(HTMLParser):
+    """Build a small full-page tree for the generic fallback pass."""
+
+    def __init__(self) -> None:
+        super().__init__(convert_charrefs=True)
+        self.root = _Node("#root", {})
+        self._stack: List[_Node] = [self.root]
+
+    def handle_starttag(self, tag, attrs):
+        node = _Node(tag, {k: v or "" for k, v in attrs})
+        self._stack[-1].children.append(node)
+        if tag not in _VOID:
+            self._stack.append(node)
+
+    def handle_startendtag(self, tag, attrs):
+        self.handle_starttag(tag, attrs)
+        if tag not in _VOID:
+            self.handle_endtag(tag)
+
+    def handle_endtag(self, tag):
+        for index in range(len(self._stack) - 1, 0, -1):
+            if self._stack[index].tag == tag:
+                del self._stack[index:]
+                break
+
+    def handle_data(self, data):
+        self._stack[-1].children.append(data)
+
+
+def _fallback_hits(html: str) -> List[Dict[str, str]]:
+    """Conservative generic pass: block elements holding an <h2><a>.
+
+    Deliberately dumb — it only needs to recover some correct results when
+    Bing's markup drifts. It never invents a URL: every hit comes from an
+    href actually present in the page, run through the same decode and
+    _external validation as the primary parser.
+    """
+    builder = _TreeBuilder()
+    try:
+        builder.feed(html or "")
+        builder.close()
+    except Exception:
+        return []
+    hits: List[Dict[str, str]] = []
+    seen: set = set()
+    for block in builder.root.walk():
+        if block.tag not in ("li", "div", "article", "section"):
+            continue
+        title = url = ""
+        for node in block.walk():
+            if node is block or node.tag != "h2":
+                continue
+            for anchor in node.walk():
+                if anchor.tag != "a":
+                    continue
+                href = decode_bing_url(anchor.attrs.get("href") or "")
+                if _external(href) and anchor.text():
+                    title, url = anchor.text(), href
+                    break
+            if url:
+                break
+        if not url or url in seen:
+            continue
+        seen.add(url)
+        snippet = ""
+        for node in block.walk():
+            if node.tag == "p" and node.text():
+                snippet = node.text()
+                break
+        hits.append({"title": title, "url": url, "snippet": snippet})
+    return hits
+
 def _external(url: str) -> bool:
     try:
         parts = urllib.parse.urlsplit(url)
@@ -165,8 +241,18 @@ def parse_results_page(html: str) -> ParsedPage:
     hits = list(unique.values())
     low = (html or "").lower()
     empty = not hits and any(marker in low for marker in _NO_RESULTS_MARKERS)
-    return ParsedPage(hits=hits, looks_like_serp=parser.saw_serp, empty=empty,
-                      block=classify_block(html or "") if not hits and not empty else None)
+    strategy = "primary" if hits else ""
+    block = classify_block(html or "") if not hits and not empty else None
+    if not hits and not empty and block is None:
+        # Markup drift: the primary b_algo pass found nothing on a page that
+        # is neither an explicit empty result nor a wall. Try the generic
+        # pass before declaring the layout changed.
+        recovered = _fallback_hits(html)
+        if recovered:
+            hits = recovered
+            strategy = "degraded_parse"
+    return ParsedPage(hits=hits, looks_like_serp=parser.saw_serp or bool(hits), empty=empty,
+                      block=None if hits else block, parse_strategy=strategy)
 
 
 class BingBackend(SearchBackend):
@@ -200,7 +286,8 @@ class BingBackend(SearchBackend):
         page = parse_results_page(html)
         if page.hits:
             return [SearchHit(title=h["title"], url=h["url"], snippet=h["snippet"][:400],
-                              engine=self.name, position=i + 1, query=query)
+                              engine=self.name, position=i + 1, query=query,
+                              raw={"parse_strategy": page.parse_strategy} if page.parse_strategy else {})
                     for i, h in enumerate(page.hits[: limit * 2])]
         if page.block:
             raise SourceUnavailableError(f"{self.name} blocked the request ({page.block})",

@@ -76,3 +76,88 @@ def test_as_html_unwraps_json_quoted_strings():
     assert as_html('"<html>x</html>"') == "<html>x</html>"
     assert as_html({"result": "<p>y</p>"}) == "<p>y</p>"
     assert as_html(None) == ""
+
+
+# --- P2: Bing parser fallback for markup drift ------------------------------
+
+_MOVED_CONTAINER_HTML = """
+<html><body><div id="results" class="serp-v2">
+  <div class="result-card">
+    <h2><a href="https://www.bing.com/ck/a?u=a1aHR0cHM6Ly9leGFtcGxlLmVkdS9tb3ZlZA">Moved layout study</a></h2>
+    <div class="snippet-text"><p>Recovered from the generic pass.</p></div>
+  </div>
+  <div class="ad-card">
+    <h2><a href="https://www.bing.com/aclick?sa=1">Sponsored internal link</a></h2>
+    <p>Buy things.</p>
+  </div>
+  <div class="result-card">
+    <h2><a href="https://news.example.org/story">Second moved result</a></h2>
+    <p>Another recovered snippet.</p>
+  </div>
+</div></body></html>
+"""
+
+
+def test_bing_primary_layout_records_primary_strategy():
+    page = parse_bing(read("bing_results.html"))
+    assert page.hits
+    assert page.parse_strategy == "primary"
+
+
+def test_bing_moved_container_recovers_via_fallback_with_degraded_parse():
+    page = parse_bing(_MOVED_CONTAINER_HTML)
+    assert page.parse_strategy == "degraded_parse"
+    assert [h["url"] for h in page.hits] == [
+        "https://example.edu/moved", "https://news.example.org/story"]
+    assert page.hits[0]["title"] == "Moved layout study"
+    assert page.hits[0]["snippet"] == "Recovered from the generic pass."
+    # Bing-internal/ad links are still excluded by _external.
+    assert all("bing.com" not in h["url"] for h in page.hits)
+
+
+def test_bing_unparseable_page_still_yields_no_hits():
+    page = parse_bing("<html><body><p>Nothing resembling results.</p></body></html>")
+    assert page.hits == []
+    assert page.parse_strategy == ""
+
+
+def test_bing_backend_marks_fallback_hits_with_degraded_parse(monkeypatch):
+    import iralens.search.engines.bing as bing_mod
+    from iralens.search.engines.bing import BingBackend
+    from iralens.search.schema import SearchFilters
+
+    monkeypatch.setattr(bing_mod, "fetch_serp_html",
+                        lambda context, url, timeout: _MOVED_CONTAINER_HTML)
+    hits = BingBackend().search("moved layout", SearchFilters(), 5, type("Ctx", (), {})())
+    assert hits
+    assert all(h.raw.get("parse_strategy") == "degraded_parse" for h in hits)
+
+
+def test_bing_backend_unparseable_serp_still_raises_layout_changed(monkeypatch):
+    import pytest
+    import iralens.search.engines.bing as bing_mod
+    from iralens.errors import ExtractionError
+    from iralens.search.engines.bing import BingBackend
+    from iralens.search.schema import SearchFilters
+
+    html = '<html><body><ol id="b_results"><li>unexpected shape</li></ol></body></html>'
+    monkeypatch.setattr(bing_mod, "fetch_serp_html", lambda context, url, timeout: html)
+    with pytest.raises(ExtractionError) as excinfo:
+        BingBackend().search("q", SearchFilters(), 5, type("Ctx", (), {})())
+    assert excinfo.value.detail == "layout_changed"
+
+
+def test_bing_degraded_parse_recorded_in_chain_outcome_detail(monkeypatch):
+    import iralens.search.engines.bing as bing_mod
+    from iralens.reliability import RetryPolicy
+    from iralens.search.engines.bing import BingBackend
+    from iralens.search.fallback import run_chain
+    from iralens.search.schema import SearchFilters
+
+    monkeypatch.setattr(bing_mod, "fetch_serp_html",
+                        lambda context, url, timeout: _MOVED_CONTAINER_HTML)
+    result = run_chain("moved layout", SearchFilters.build(), 5, ["bing"],
+                       {"bing": BingBackend()}, None,
+                       min_engines=1, policy=RetryPolicy(max_attempts=1))
+    assert result.hits
+    assert result.outcomes[0].detail == "degraded_parse"

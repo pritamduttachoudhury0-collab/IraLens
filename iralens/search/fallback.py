@@ -344,8 +344,14 @@ def run_chain(
             _record_switch(result, name, pending, KIND_EMPTY)
             continue
 
+        # Degraded-parse recovery is recorded in the outcome detail so the
+        # caller can distinguish full-fidelity results from fallback ones.
+        detail = ("degraded_parse" if hits and all(
+            isinstance(getattr(h, "raw", None), dict)
+            and h.raw.get("parse_strategy") == "degraded_parse" for h in hits) else "")
         result.outcomes.append(EngineOutcome(
             engine=name, status="results", kind=KIND_OK, count=len(hits),
+            detail=detail,
             filter_modes=modes, attempts=attempts[0], latency_seconds=latency,
         ))
         result.hits.extend(hits)
