@@ -42,6 +42,7 @@ from .ranking import (
 from ..model import Artifact
 from .reformulate import DEFAULT_SYNONYMS
 from .reformulate import reformulate as _reformulate
+from .rerank import apply_rerank, get_rerank_status
 from .schema import EngineOutcome, FilterError, RankedResult, SearchFilters, SearchHit, SearchOptions, SearchResponse
 from .freshness_extract import extract_date
 from .urls import (canonical_url, domain_matches, domain_of, is_test_host,
@@ -669,6 +670,10 @@ class SearchEngine:
         groups, dedup_log = dedup(filtered, self.settings.dedup_title_similarity,
                                   syndication=news_intent.is_news and self.settings.news_engines_enabled)
         results = self._rank(question, groups, options.max_results)
+        if self.settings.search_rerank_enabled:
+            rerank_status = get_rerank_status()
+            if rerank_status is not None:
+                filter_report["rerank"] = rerank_status
 
         # Recent-news verification: read the top publisher pages to corroborate
         # the feed's publication date against the page's own metadata and to
@@ -1066,6 +1071,10 @@ class SearchEngine:
                                          for h in hits if h.raw.get("file_type_mechanism")), ""),
             ))
         ranked.sort(key=lambda r: (-r.score, r.url))
+        # P8: opt-in cross-encoder blend over the top candidates. Disabled
+        # by default; when enabled but unavailable the order is unchanged
+        # and get_rerank_status() explains why (surfaced in filters.report).
+        ranked = apply_rerank(question, ranked, self.settings)
         # D5: Wikipedia is an entity/definition source. For procedure,
         # statistic, current-event, comparison and error questions it must not
         # fill the top slots with hub articles. Definitional/entity queries

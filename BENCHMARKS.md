@@ -198,6 +198,31 @@ were supplied externally and are not committed.
 > "News, archive and story-level lanes" for the real bounds (3 publishers,
 > 6 sitemap fetches, 4 feeds per query) and what they cannot find.
 
+> **Note (2027-01-01): reranker (remaining_path P8) — extra wired and
+> resolution-checked; precision and latency are NOT measured.**
+> Deviation from the spec's premise: this checkout contained no reranker
+> code or settings at all (the spec was written against another branch where
+> T8 had landed), so a minimal opt-in integration was implemented here:
+> `search_rerank_enabled/weight/candidates/model` settings, a lazy
+> sentence-transformers CrossEncoder blend over the top candidates
+> (default weight 0.25, 20 candidates, left **untuned** — there is no
+> measured basis to tune from), and a typed `filters.report.rerank` status
+> so an enabled-but-unavailable reranker is never a silent no-op.
+> What was verified in this sandbox: `pip install --dry-run -e
+> ".[rerank,commoncrawl]"` resolves cleanly (sentence-transformers/torch/
+> duckdb); `IRALENS_SEARCH_RERANK_ENABLED=true` reaches `Settings` via
+> `Settings.from_config(Config())`; `benchmarks/run_benchmark.py
+> --self-test` passes (harness validation only, not a measurement); offline
+> stub tests pin the blend/unavailable paths.
+> What was **not** measured: top-1 precision before/after and latency cost.
+> The model-weights host is outside this sandbox's egress allowlist and no
+> live engine is reachable, so any number here would be fabricated. CPU
+> `predict()` is blocking and not wall-clock cancellable — enabling the
+> reranker on CPU may push p95 above 3 s; that trade-off is explicitly
+> **unmeasured**, not dismissed. On a connected host:
+> `pip install -e ".[rerank]"` then run the benchmark twice (rerank off/on)
+> and record precision + latency in the table above.
+
 **2026-10-11 — harness validated; thresholds not measurable in a restricted
 environment (not a benchmark row).** The verification environment available
 at the time allowed outbound access only to package indexes and GitHub;

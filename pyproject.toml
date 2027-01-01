@@ -51,6 +51,10 @@ stealth = ["curl_cffi>=0.7"]
 # Optional: Common Crawl Parquet columnar index via DuckDB (P5). Without it
 # the lane degrades to the CDX API only; DuckDB is never a core dependency.
 commoncrawl = ["duckdb>=1.0"]
+# Optional: cross-encoder reranking of search candidates (P8, opt-in via
+# IRALENS_SEARCH_RERANK_ENABLED=true). Pulls torch; never a core dependency.
+# The model weights themselves download from Hugging Face on first use.
+rerank = ["sentence-transformers>=3.0"]
 
 [project.scripts]
 iralens = "iralens.cli:main"

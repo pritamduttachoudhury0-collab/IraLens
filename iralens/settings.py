@@ -157,6 +157,15 @@ class Settings:
     #: relevant one: freshness decays toward 1.0 for anything published
     #: today, so recency was silently compensating for failed relevance.
     relevance_gate_floor: float = 0.30
+    #: Opt-in cross-encoder reranking (P8). Disabled by default: when the
+    #: sentence-transformers extra or its model weights are unavailable the
+    #: search proceeds unrere ranked and the response's filters.report says
+    #: so under "rerank" — never a silent no-op. Precision/latency of the
+    #: real model are [LIVE-ONLY] measurements (see BENCHMARKS.md).
+    search_rerank_enabled: bool = False
+    search_rerank_weight: float = 0.25    # blend weight vs the base score
+    search_rerank_candidates: int = 20    # top-N results the reranker sees
+    search_rerank_model: str = "cross-encoder/ms-marco-MiniLM-L-6-v2"
     authority_weights: Dict[str, float] = field(default_factory=lambda: dict(DEFAULT_AUTHORITY))
     default_authority: float = 0.5
     # --- dedup ----------------------------------------------------------------
@@ -241,6 +250,20 @@ class Settings:
         if not math.isfinite(lane_timeout) or lane_timeout <= 0:
             raise ValueError("news_lane_timeout_seconds must be finite and positive")
         object.__setattr__(self, "news_lane_timeout_seconds", lane_timeout)
+        try:
+            rerank_weight = float(self.search_rerank_weight)
+        except (TypeError, ValueError, OverflowError):
+            raise ValueError("search_rerank_weight must be between 0 and 1") from None
+        if not math.isfinite(rerank_weight) or not 0.0 <= rerank_weight <= 1.0:
+            raise ValueError("search_rerank_weight must be between 0 and 1")
+        object.__setattr__(self, "search_rerank_weight", rerank_weight)
+        try:
+            rerank_candidates = int(self.search_rerank_candidates)
+        except (TypeError, ValueError, OverflowError):
+            raise ValueError("search_rerank_candidates must be a positive integer") from None
+        if rerank_candidates < 1:
+            raise ValueError("search_rerank_candidates must be a positive integer")
+        object.__setattr__(self, "search_rerank_candidates", rerank_candidates)
         for name, defaults, integer in (
             ("search_provider_timeouts", DEFAULT_PROVIDER_TIMEOUTS, False),
             ("search_provider_min_intervals", DEFAULT_PROVIDER_INTERVALS, False),
