@@ -493,3 +493,61 @@ def test_common_crawl_open_circuit_zero_success_is_unavailable(tmp_path, monkeyp
     assert cc["state"] == "open"
     assert cc["total_successes"] == 0
     assert cc["availability"] == "unavailable"
+
+
+# --- P6: throughput via fan-out breadth (politeness invariants unchanged) -----
+
+_ENGINE_HOSTS = {
+    "bing": "www.bing.com",
+    "mwmbl": "api.mwmbl.org",
+    "mojeek": "www.mojeek.com",
+    "marginalia": "api2.marginalia-search.com",
+    "wikipedia": "en.wikipedia.org",
+    "semantic-search": "mcporter-bridge",
+}
+
+
+def test_default_chain_widens_fanout_to_distinct_hosts() -> None:
+    """P6.1: mojeek + marginalia join the default chain — more distinct
+    upstream hosts means more parallel capacity without hammering one."""
+    from iralens.search import SearchEngine
+    from iralens.search.engines import build_backends
+    from iralens.settings import Settings
+
+    settings = Settings()
+    assert "mojeek" in settings.search_engines
+    assert "marginalia" in settings.search_engines
+    engine = SearchEngine(settings, backends=build_backends())
+    chain, _readiness = engine.resolve_chain_with_readiness()
+    assert {"mojeek", "marginalia"} <= set(chain)
+    new_hosts = {_ENGINE_HOSTS[name] for name in chain if name in _ENGINE_HOSTS}
+    old_hosts = {_ENGINE_HOSTS[n] for n in ("bing", "mwmbl", "wikipedia")}
+    assert len(new_hosts) > len(old_hosts)
+    assert len(new_hosts) >= 5
+
+
+def test_per_host_politeness_invariants_unchanged() -> None:
+    """P6.3: breadth, not hammering — intervals/concurrency/per-site caps hold."""
+    from iralens.provider_policy import (
+        DEFAULT_PROVIDER_CONCURRENCY,
+        DEFAULT_PROVIDER_INTERVALS,
+    )
+    from iralens.settings import Settings
+
+    assert DEFAULT_PROVIDER_INTERVALS["bing"] == 0.5
+    assert DEFAULT_PROVIDER_INTERVALS["mojeek"] == 2.0
+    assert DEFAULT_PROVIDER_INTERVALS["marginalia"] == 2.0
+    assert DEFAULT_PROVIDER_INTERVALS["mwmbl"] == 1.0
+    assert DEFAULT_PROVIDER_CONCURRENCY["bing"] == 2
+    assert DEFAULT_PROVIDER_CONCURRENCY["mojeek"] == 1
+    assert DEFAULT_PROVIDER_CONCURRENCY["marginalia"] == 1
+    assert Settings().search_per_site_concurrent == 3
+
+
+def test_cache_ttl_not_raised_without_measurement() -> None:
+    """P6.2: 300 -> 900 was 'consider, but measure first'. Offline there is
+    no measurement, and a longer TTL trades against news freshness, so the
+    TTL stays 300 until a live measurement justifies changing it."""
+    from iralens.settings import Settings
+
+    assert Settings().cache_search_ttl_seconds == 300

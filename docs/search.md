@@ -34,10 +34,19 @@ with the same keys.
 
 ## Engines and the default chain
 
-The default chain is `bing -> mwmbl -> wikipedia -> semantic-search`:
+The default chain is `bing -> mwmbl -> mojeek -> marginalia -> wikipedia -> semantic-search`:
 
 - **bing** fetches a public results page over direct HTTP (no key needed).
 - **mwmbl** is a keyless community index and the second default general lane.
+- **mojeek** and **marginalia** are keyless lanes on distinct hosts, enabled
+  for fan-out breadth (P6): concurrent queries spread across more upstream
+  hosts instead of serialising behind the single bing lane. Per-host pacing
+  is unchanged. Honest caveat: nightly captures in this checkout recorded
+  Marginalia timeouts/rate limits (7/7), so on some networks that lane will
+  mostly appear as a typed failed outcome; the chain stops early once the
+  minimum-engine/quality bar is met, so the happy path does not wait on it.
+  Sustained throughput is not claimed fixed by breadth alone — it is a
+  live-network measurement (see BENCHMARKS.md).
 - **wikipedia** uses Wikimedia's official API as a supplemental source, not
   general web search. No paid key is required for the default chain. It tries
   a detected language edition first, then English if no local-edition hits
@@ -45,10 +54,10 @@ The default chain is `bing -> mwmbl -> wikipedia -> semantic-search`:
   for common Latin-script languages; it is still a heuristic. For
   procedural/statistical/current queries the ranker caps Wikipedia at one
   result.
-- **duckduckgo**, **marginalia**, and public Brave HTML (`brave-web`) remain
-  configurable, but are not defaults: the latest seven nightly captures in
-  this checkout recorded DuckDuckGo CAPTCHA responses (7/7), Marginalia
-  timeouts or rate limits (7/7), and Brave public HTML rate limiting (1/1).
+- **duckduckgo** and public Brave HTML (`brave-web`) remain configurable,
+  but are not defaults: the latest seven nightly captures in this checkout
+  recorded DuckDuckGo CAPTCHA responses (7/7) and Brave public HTML rate
+  limiting (1/1).
   These are observations from the CI network, not a universal reachability
   claim; an operator can explicitly include a lane in `IRALENS_SEARCH_ENGINES`
   after validating it on their own network. DuckDuckGo is also not counted as

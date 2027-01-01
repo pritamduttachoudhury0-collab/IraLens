@@ -50,7 +50,13 @@ class Settings:
     # but repeated CI captures saw rate limits, timeouts or CAPTCHA walls, so
     # they must not be presented as dependable defaults. The optional semantic
     # bridge runs last. Stract's public service is retired.
-    search_engines: Tuple[str, ...] = ("bing", "mwmbl", "wikipedia", "semantic-search")
+    # P6 fan-out breadth: mojeek + marginalia are keyless lanes on distinct
+    # hosts, so concurrent queries spread across more upstream hosts instead
+    # of serialising behind the single bing lane. Per-host pacing is
+    # unchanged (provider_policy intervals/concurrency); throughput itself
+    # is [LIVE-ONLY] and is not claimed fixed by this change alone.
+    search_engines: Tuple[str, ...] = ("bing", "mwmbl", "mojeek", "marginalia",
+                                       "wikipedia", "semantic-search")
     search_min_engines: int = 2            # minimum result-producing providers before quality-based stopping
     search_max_results: int = 8
     search_timeout_seconds: float = 45.0  # global provider-chain ceiling; fair slices share it

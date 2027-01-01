@@ -392,14 +392,16 @@ def test_default_chain_uses_no_public_searx_and_includes_official_api_and_paid_o
     # opt-in. Whether they can actually serve is a separate question —
     # an engine whose optional prerequisite is missing is "not configured",
     # not "failing".
+    # P6: mojeek + marginalia joined the default chain for fan-out breadth
+    # (distinct hosts); the no-public-searx/default-opt-in intent is unchanged.
     assert Settings().search_engines == (
-        "bing", "mwmbl", "wikipedia", "semantic-search")
+        "bing", "mwmbl", "mojeek", "marginalia", "wikipedia", "semantic-search")
 
     engine = SearchEngine(Settings(), backends=build_backends())
     chain, readiness = engine.resolve_chain_with_readiness()
-    assert chain[:3] == ["bing", "mwmbl", "wikipedia"]
-    assert not ({"brave-web", "marginalia", "duckduckgo"} & set(chain))
-    assert "mojeek" not in chain and "google-web" not in chain
+    assert chain[:4] == ["bing", "mwmbl", "mojeek", "marginalia"]
+    assert not ({"brave-web", "duckduckgo"} & set(chain))
+    assert "mojeek" in chain and "google-web" not in chain
     assert "semantic-search" in readiness
     if shutil.which("mcporter"):
         assert "semantic-search" in chain

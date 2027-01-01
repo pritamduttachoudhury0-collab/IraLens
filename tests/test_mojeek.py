@@ -22,9 +22,11 @@ def test_mojeek_parser_extracts_hits():
     assert "partnership firm" in page.hits[0]["snippet"]
 
 
-def test_mojeek_registered_as_explicit_opt_in():
+def test_mojeek_registered_in_default_chain_for_fanout():
+    # P6 superseded the old explicit-opt-in default: mojeek is now in the
+    # default chain for fan-out breadth (distinct host, pacing unchanged).
     assert "mojeek" in build_backends()
-    assert "mojeek" not in Settings().search_engines
+    assert "mojeek" in Settings().search_engines
     assert Settings().search_engines[-1] == "semantic-search"
 
 

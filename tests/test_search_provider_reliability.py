@@ -130,7 +130,7 @@ def test_public_adapters_are_registered_with_independent_index_families():
     assert index_family("searxng") == ""
     assert "brave-web" not in Settings().search_engines
     assert "google-web" not in Settings().search_engines
-    assert "mojeek" not in Settings().search_engines
+    assert "mojeek" in Settings().search_engines  # P6 fan-out default
 
 
 def test_public_adapter_filters_and_pagination(monkeypatch):
