@@ -183,6 +183,10 @@ class RankedResult:
     #: News verification outcome for this result (topic match, page-read
     #: status, corroborated publication date). Empty for non-news results.
     news_verification: Dict[str, Any] = field(default_factory=dict)
+    #: How a filetype: constraint was satisfied for this result: "url_suffix",
+    #: "content_type:<mime>", or "native:<engine>" when the upstream engine
+    #: honoured the operator. Empty when no file_type was requested.
+    file_type_evidence: str = ""
 
     def to_dict(self) -> Dict[str, Any]:
         return asdict(self)
@@ -216,7 +220,7 @@ class SearchResponse:
     filters: Dict[str, Any]
     cache: Dict[str, Any]
     dedup_log: List[Dict[str, Any]]
-    no_results_reason: str              # none | no_results | filtered_out | engines_failed | budget_exhausted
+    no_results_reason: str              # none | no_results | filtered_out | engines_failed | budget_exhausted | low_coverage | operator_unsupported
     security_flags: List[str] = field(default_factory=list)
     summary: str = ""                   # one honest sentence about the outcome
     # D6: why fewer than max_results came back ("" when full):

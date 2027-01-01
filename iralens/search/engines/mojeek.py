@@ -101,6 +101,8 @@ class MojeekBackend(SearchBackend):
         parts = [query]
         if filters.include_domains:
             parts.insert(0, f"site:{filters.include_domains[0]}")
+        if filters.file_type:
+            parts.append(f"filetype:{filters.file_type}")
         return " ".join(parts)
 
     def search(self, query: str, filters: SearchFilters, limit: int, context: Any,

@@ -29,6 +29,63 @@ _NEGATIVE_TERM = re.compile(
 )
 
 
+
+#: Reported MIME type -> canonical extension (common document types).
+_MIME_EXTENSIONS = {
+    "application/pdf": "pdf",
+    "text/html": "html",
+    "text/plain": "txt",
+    "application/json": "json",
+    "application/xml": "xml",
+    "text/xml": "xml",
+    "application/zip": "zip",
+    "application/msword": "doc",
+    "application/vnd.openxmlformats-officedocument.wordprocessingml.document": "docx",
+    "application/vnd.ms-excel": "xls",
+    "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet": "xlsx",
+    "application/vnd.ms-powerpoint": "ppt",
+    "application/vnd.openxmlformats-officedocument.presentationml.presentation": "pptx",
+}
+_EXT_ALIASES = {"jpg": "jpeg", "htm": "html", "tif": "tiff"}
+
+
+def _canonical_extension(value: str) -> str:
+    ext = (value or "").strip().lower().lstrip(".")
+    return _EXT_ALIASES.get(ext, ext)
+
+
+def reported_content_type(source: Any) -> str:
+    """The content type an engine reported for a hit, if any (raw or attrs)."""
+    for key in ("content_type", "content-type", "mime", "media_type"):
+        value = _value(source, key)
+        if value:
+            return str(value)
+    raw = _raw_dict(source)
+    for key in ("content_type", "content-type", "mime", "media_type"):
+        if raw.get(key):
+            return str(raw[key])
+    return ""
+
+
+def _raw_dict(source: Any) -> Dict[str, Any]:
+    raw = source.get("raw") if isinstance(source, dict) else getattr(source, "raw", None)
+    return raw if isinstance(raw, dict) else {}
+
+
+def content_type_matches_file_type(content_type: str, file_type: str) -> bool:
+    """True when a reported MIME type (or bare extension) names file_type."""
+    value = (content_type or "").strip().lower().split(";", 1)[0].strip()
+    if not value or not file_type:
+        return False
+    wanted = _canonical_extension(file_type)
+    if "/" not in value:
+        return _canonical_extension(value) == wanted
+    mime = _MIME_EXTENSIONS.get(value)
+    if mime is not None:
+        return _canonical_extension(mime) == wanted
+    subtype = value.split("/", 1)[1].split("+", 1)[0]
+    return _canonical_extension(subtype) == wanted
+
 def _map_unquoted(text: str, pattern: re.Pattern, callback) -> str:
     """Apply a substitution to unquoted query text only."""
     chunks: List[str] = []
@@ -160,10 +217,19 @@ class QueryPlan:
         if self.filters.file_type:
             path = urlsplit(url).path.lower() if url else ""
             suffix_match = path.endswith("." + self.filters.file_type.lower())
-            statuses["file_type"] = {
-                "status": "PASS" if suffix_match else "FAIL",
-                "evidence": "URL suffix only; MIME/content signature not fetched",
-            }
+            ctype = reported_content_type(result)
+            mechanism = (_value(result, "file_type_evidence")
+                         or _raw_dict(result).get("file_type_mechanism", ""))
+            if suffix_match:
+                status, evidence = "PASS", "URL suffix"
+            elif ctype and content_type_matches_file_type(ctype, self.filters.file_type):
+                status, evidence = "PASS", f"reported content type {ctype}"
+            elif mechanism:
+                status, evidence = "PASS", f"upstream engine honoured filetype: ({mechanism})"
+            else:
+                status, evidence = "FAIL", ("no URL suffix, reported content type, or "
+                                            "native filetype evidence")
+            statuses["file_type"] = {"status": status, "evidence": evidence}
         if self.filters.date_from or self.filters.date_to:
             published = _value(result, "published_at")
             evidence = _value(result, "date_evidence") or "published_at field"

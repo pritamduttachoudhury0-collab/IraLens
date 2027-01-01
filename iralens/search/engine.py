@@ -29,12 +29,13 @@ from ..settings import Settings
 from .coverage import assess_coverage
 from .dedup import dedup
 from .engines import LEGACY_ALIASES, build_backends
-from .engines.base import SearchBackend
+from .engines.base import EMULATED, NATIVE, POST, SearchBackend
 from .fallback import run_chain
 from .intent import classify_query, intent_multiplier, specialist_search_engines
 from .news import detect_news_intent, source_quality
 from .querytext import sanitize_query, term_set
-from .queryplan import compile_query, violates_exclusions
+from .queryplan import (compile_query, content_type_matches_file_type,
+                        reported_content_type, violates_exclusions)
 from .ranking import (
     authority, combine, freshness, relevance, relevance_gate, today_utc,
 )
@@ -521,7 +522,8 @@ class SearchEngine:
 
         def _filtered_preview(hits: List[SearchHit]) -> List[SearchHit]:
             public, _rejected = self._public_only([replace(hit) for hit in hits])
-            kept, _report = self._post_filter(public, filters, scope_scopes)
+            kept, _report = self._post_filter(public, filters, scope_scopes,
+                                      self._native_filetype_engines(filters))
             kept = [hit for hit in kept if not violates_exclusions(hit, query_plan)]
             if options.exclude_urls:
                 excluded = {canonical_url(str(url)) or str(url) for url in options.exclude_urls}
@@ -618,7 +620,8 @@ class SearchEngine:
                     add_hits(public_hits)
             except Exception:
                 pass
-        filtered, filter_report = self._post_filter(public_hits, filters, scope_scopes)
+        filtered, filter_report = self._post_filter(
+            public_hits, filters, scope_scopes, self._native_filetype_engines(filters))
         before_exclusions = len(filtered)
         filtered = [hit for hit in filtered if not violates_exclusions(hit, query_plan)]
         excluded_by_term = before_exclusions - len(filtered)
@@ -683,6 +686,12 @@ class SearchEngine:
             # result set addresses the question, the response must not
             # claim a clean "none".
             reason = "none" if coverage.get("status") != "low" else "low_coverage"
+        elif filters.file_type and not any(
+                o.filter_modes.get("file_type") in (NATIVE, EMULATED, POST)
+                for o in outcomes):
+            # No attempted engine could honour filetype: at all. Say that
+            # instead of an unexplained empty set (T5 honesty contract).
+            reason = "operator_unsupported"
         elif all_hits:
             # Hits existed but none survived the public-URL guard or the
             # filters: say so instead of claiming the web has no results.
@@ -840,10 +849,34 @@ class SearchEngine:
             kept.append(hit)
         return kept, rejected
 
+    def _native_filetype_engines(self, f: SearchFilters) -> tuple:
+        """Engines that honour filetype: in the upstream query itself.
+
+        Declared EMULATED/NATIVE *and* their build_query actually emits the
+        operator — so a backend that claims emulation but never sends it
+        (the old Mojeek) does not get to keep suffix-less hits.
+        """
+        if not f.file_type:
+            return ()
+        names = []
+        for name, backend in self.backends.items():
+            mode = getattr(backend, "handled", {}).get("file_type", "")
+            if mode not in (NATIVE, EMULATED):
+                continue
+            try:
+                built = backend.build_query("query", f)
+            except Exception:
+                continue
+            if f"filetype:{f.file_type.lower()}" in (built or "").lower():
+                names.append(name)
+        return tuple(names)
+
     @staticmethod
     def _post_filter(hits: List[SearchHit], f: SearchFilters,
-                     scope_domains: Sequence[str] = ()):
+                     scope_domains: Sequence[str] = (),
+                     native_filetype_engines: Sequence[str] = ()):
         report: Dict[str, Any] = {"applied_post": [], "date_unknown_kept": 0, "dropped": 0}
+        native_engines = set(native_filetype_engines or ())
         if f.include_domains:
             report["applied_post"].append("include_domains")
         if scope_domains:
@@ -852,6 +885,9 @@ class SearchEngine:
             report["applied_post"].append("exclude_domains")
         if f.file_type:
             report["applied_post"].append("file_type")
+            report["file_type_mechanism"] = {}
+            if native_engines:
+                report["file_type_native_engines"] = sorted(native_engines)
         if f.date_from or f.date_to:
             report["applied_post"].append("date")
         kept: List[SearchHit] = []
@@ -869,9 +905,26 @@ class SearchEngine:
             if f.exclude_domains and any(domain_matches(host, d) for d in f.exclude_domains):
                 report["dropped"] += 1
                 continue
-            if f.file_type and not hit.url.lower().split("?")[0].endswith("." + f.file_type):
-                report["dropped"] += 1
-                continue
+            if f.file_type:
+                # Prefer reported content type, then a native upstream
+                # filetype: honour; the URL suffix is only the fallback for
+                # engines that could not honour the operator themselves.
+                # Real PDFs usually live at suffix-less URLs (/pdf/<id>), so
+                # a suffix-only rule dropped every genuine result.
+                ctype = reported_content_type(hit)
+                if hit.url.lower().split("?")[0].endswith("." + f.file_type):
+                    mechanism = "url_suffix"
+                elif ctype and content_type_matches_file_type(ctype, f.file_type):
+                    mechanism = f"content_type:{ctype}"
+                elif hit.engine in native_engines:
+                    mechanism = f"native:{hit.engine}"
+                else:
+                    report["dropped"] += 1
+                    continue
+                hit.raw["file_type_mechanism"] = mechanism
+                kind = mechanism.split(":", 1)[0]
+                counts = report["file_type_mechanism"]
+                counts[kind] = counts.get(kind, 0) + 1
             if f.date_from or f.date_to:
                 if not hit.published_at:
                     # A recency window cannot be enforced by keeping results
@@ -1005,6 +1058,8 @@ class SearchEngine:
                 date_kind=date_kind,
                 freshness_gated=gated,
                 date_confidence=_date_confidence(hits) if is_news else "",
+                file_type_evidence=next((str(h.raw.get("file_type_mechanism"))
+                                         for h in hits if h.raw.get("file_type_mechanism")), ""),
             ))
         ranked.sort(key=lambda r: (-r.score, r.url))
         # D5: Wikipedia is an entity/definition source. For procedure,
@@ -1178,6 +1233,9 @@ def _summarize(question: str, results: List[RankedResult], outcomes: List[Any],
     if reason == "low_coverage":
         return (f"{len(results)} results, but they do not address the question; "
                 f"treat them as generic filler, not evidence")
+    if reason == "operator_unsupported":
+        return ("no results: no engine in the chain could honour filetype:; "
+                "the operator is unsupported by the configured engines")
     if reason == "filtered_out":
         dropped = filter_report.get("dropped", 0)
         non_public = filter_report.get("non_public_dropped", 0)
