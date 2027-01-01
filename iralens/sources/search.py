@@ -35,6 +35,7 @@ if TYPE_CHECKING:
 #: snapshot down to the engines this source actually uses.
 _SEARCH_ENGINE_KEYS = ("duckduckgo", "bing", "wikipedia", "startpage",
                        "brave", "mojeek", "marginalia", "gdelt", "bing-news",
+                       "common-crawl",
                        "google-news", "publisher-feeds", "sitemaps", "semantic-search",
                        "crossref", "arxiv", "stackexchange", "github-search", "paid-backup")
 
@@ -81,9 +82,25 @@ def _engine_circuits() -> Dict[str, Dict[str, object]]:
     out: Dict[str, Dict[str, object]] = {}
     for name, state in raw.items():
         if isinstance(state, dict):
+            circuit_state = str(state.get("state", "closed"))
+            successes = state.get("total_successes", 0)
+            # A lane that has only ever failed and sits circuit-open is not
+            # "recovering": doctor must call it unavailable, not leave the
+            # reader to infer it from a cooldown number.
+            if circuit_state == "open" and not successes:
+                availability = "unavailable"
+            elif circuit_state == "open":
+                availability = "circuit_open"
+            else:
+                availability = "available"
             out[str(name)] = {
-                "state": state.get("state", "closed"),
+                "state": circuit_state,
                 "consecutive_failures": state.get("consecutive_failures", 0),
+                "total_failures": state.get("total_failures", 0),
+                "total_successes": successes,
+                "cooldown_remaining_seconds": state.get("cooldown_remaining_seconds", 0),
+                "last_failure_kind": state.get("last_failure_kind", ""),
+                "availability": availability,
             }
     return out
 

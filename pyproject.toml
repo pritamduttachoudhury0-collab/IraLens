@@ -48,6 +48,9 @@ dev = ["pytest>=8.0", "ruff>=0.5", "mypy>=1.10", "pytest-cov>=5.0"]
 # stealth tier. Without it the engine still works and reports the
 # capability as unavailable rather than pretending.
 stealth = ["curl_cffi>=0.7"]
+# Optional: Common Crawl Parquet columnar index via DuckDB (P5). Without it
+# the lane degrades to the CDX API only; DuckDB is never a core dependency.
+commoncrawl = ["duckdb>=1.0"]
 
 [project.scripts]
 iralens = "iralens.cli:main"

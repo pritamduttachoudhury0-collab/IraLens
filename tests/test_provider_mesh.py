@@ -383,3 +383,113 @@ def test_stract_parses_source_verified_shape(monkeypatch) -> None:
     assert hits[0].snippet.startswith("A review of single-junction")
     assert "and the practical records behind them." in hits[0].snippet
     assert hits[1].engine == "stract"
+
+
+# --- P5: Common Crawl Parquet path, CDX fallback, circuit reporting ----------
+
+def test_common_crawl_without_duckdb_falls_back_to_cdx_and_records_choice(monkeypatch) -> None:
+    import sys
+    from iralens.search.providers.adapters import common_crawl
+
+    monkeypatch.setitem(sys.modules, "duckdb", None)  # optional extra absent
+    calls = _capture(monkeypatch, "iralens.search.providers.adapters.common_crawl",
+                     _fixture("common_crawl_rows.jsonl"))
+    backend = common_crawl.CommonCrawlBackend()
+    hits = backend.search("site:nrel.gov solar",
+                          SearchFilters.build(include_domains=("nrel.gov",)), 5,
+                          _ctx(common_crawl_index="CC-MAIN-2026-47"))
+    assert hits
+    assert calls and "matchType=domain" in calls[0][0]     # CDX path used
+    assert all(h.raw.get("cc_path") == "cdx_no_duckdb" for h in hits)
+
+
+class _StubDuckdbConn:
+    def __init__(self, rows):
+        self._rows = rows
+        self.sql = ""
+        self.params = None
+        self.closed = False
+
+    def execute(self, sql, params=None):
+        self.sql = sql
+        self.params = params
+        return self
+
+    def fetchall(self):
+        return list(self._rows)
+
+    def close(self):
+        self.closed = True
+
+
+def _stub_duckdb(monkeypatch, rows):
+    import sys
+    import types as _types
+
+    conn = _StubDuckdbConn(rows)
+    module = _types.ModuleType("duckdb")
+    module.connect = lambda *a, **k: conn  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, "duckdb", module)
+    return conn
+
+
+def test_common_crawl_parquet_path_with_stubbed_duckdb(monkeypatch) -> None:
+    from iralens.search.providers.adapters import common_crawl
+
+    rows = [
+        ("https://www.nrel.gov/pv/cell-efficiency.html", "20261112",
+         "crawl-data/CC-MAIN-2026-47/segments/abc/warc/xyz.warc.gz", "1234",
+         "18422", "text/html", "200"),
+        ("https://www.nrel.gov/gone.html", "20261112",
+         "crawl-data/CC-MAIN-2026-47/segments/abc/warc/xyz.warc.gz", "9999",
+         "10", "text/html", "404"),
+    ]
+    conn = _stub_duckdb(monkeypatch, rows)
+    calls = _capture(monkeypatch, "iralens.search.providers.adapters.common_crawl",
+                     _fixture("common_crawl_rows.jsonl"))
+    backend = common_crawl.CommonCrawlBackend()
+    hits = backend.search("site:nrel.gov solar",
+                          SearchFilters.build(include_domains=("nrel.gov",)), 5,
+                          _ctx(common_crawl_index="CC-MAIN-2026-47"))
+    assert "s3://commoncrawl/cc-index/table/cc-main/warc/" in conn.sql
+    assert calls == []                                     # no CDX HTTP at all
+    assert [h.url for h in hits] == ["https://www.nrel.gov/pv/cell-efficiency.html"]
+    assert hits[0].published_at is None                    # capture time ≠ publication
+    assert hits[0].raw["cc_path"] == "parquet"
+    assert hits[0].raw["index"] == "CC-MAIN-2026-47"
+    assert hits[0].raw["mime"] == "text/html"
+    assert hits[0].raw["filename"].endswith("xyz.warc.gz")
+
+
+def test_common_crawl_single_url_routes_to_cdx(monkeypatch) -> None:
+    from iralens.search.providers.adapters import common_crawl
+
+    conn = _stub_duckdb(monkeypatch, [
+        ("https://www.nrel.gov/should-not-be-used.html", "20261112", "f.warc.gz",
+         "1", "2", "text/html", "200")])
+    calls = _capture(monkeypatch, "iralens.search.providers.adapters.common_crawl",
+                     _fixture("common_crawl_rows.jsonl"))
+    backend = common_crawl.CommonCrawlBackend()
+    hits = backend.search("site:nrel.gov/pv/cell-efficiency.html",
+                          SearchFilters.build(), 5,
+                          _ctx(common_crawl_index="CC-MAIN-2026-47"))
+    assert conn.sql == ""                                  # Parquet never queried
+    assert calls and "matchType=domain" in calls[0][0]
+    assert hits and all(h.raw.get("cc_path") == "cdx" for h in hits)
+
+
+def test_common_crawl_open_circuit_zero_success_is_unavailable(tmp_path, monkeypatch) -> None:
+    """P5.4: a lane open with zero successes reads `unavailable` in doctor."""
+    from iralens.reliability import PersistentCircuitBreaker
+    from iralens.sources.search import _engine_circuits
+
+    state = tmp_path / "search-health.sqlite3"
+    breaker = PersistentCircuitBreaker(2, 60, state_path=state)
+    breaker.record_failure("common-crawl", kind="unavailable")
+    breaker.record_failure("common-crawl", kind="unavailable")
+    monkeypatch.setattr("iralens.config.state_dir", lambda: tmp_path)
+    circuits = _engine_circuits()
+    cc = circuits["common-crawl"]
+    assert cc["state"] == "open"
+    assert cc["total_successes"] == 0
+    assert cc["availability"] == "unavailable"
