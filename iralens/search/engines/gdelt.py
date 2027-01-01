@@ -18,6 +18,7 @@ from urllib.parse import urlsplit
 
 from ...errors import IraLensError, RateLimitedError, SourceUnavailableError
 from ...fetch import fetch_url_text
+from ...provider_policy import budget_exhausted, budget_scope, remaining_search_seconds
 from ...reliability import HOST_RATE_LIMITER
 from ...search.schema import SearchFilters, SearchHit
 from .base import NATIVE, POST, SearchBackend
@@ -29,6 +30,13 @@ _USER_AGENT = "IraLens/0.3.5 (https://github.com/pritamduttachoudhury0-collab/Ir
 #: The public DOC API's published rate limit is one request every 5 seconds.
 #: Pacing faster than this violates the provider's terms and earns a block.
 _MIN_INTERVAL_SECONDS = 5.0
+#: Below this remaining search budget GDELT is not worth starting: the pacer
+#: wait alone can take up to _MIN_INTERVAL_SECONDS and a fetch up to 8s, so a
+#: query that reaches GDELT with less than this left should skip it typed
+#: (budget_exhausted) instead of compounding into a latency outlier.
+_MIN_BUDGET_SECONDS = 6.0
+#: Safety margin kept between the fetch timeout and the budget deadline.
+_BUDGET_MARGIN_SECONDS = 0.5
 #: GDELT signals rate limiting as an HTTP 200 *plain-text* notice (not a 429),
 #: e.g. "Please limit requests to one every 5 seconds". Detect it so the chain
 #: backs off instead of misreading the notice as malformed JSON.
@@ -143,8 +151,22 @@ class GdeltBackend(SearchBackend):
                 days = max(1, min(365, news_intent.effective_window_days()))
                 params["timespan"] = f"{days}d"
         url = ENDPOINT + "?" + urllib.parse.urlencode(params)
+        # Bound every GDELT spend by the remaining search budget. The pacer
+        # wait is the dangerous part: it can block for up to the 5s minimum
+        # interval *before* any fetch timeout applies, and with retries that
+        # compounded into the measured 198s outlier. Check before waiting,
+        # re-check after, and never let the fetch timeout exceed what is left.
+        remaining = remaining_search_seconds()
+        if remaining is not None and remaining < _MIN_BUDGET_SECONDS:
+            raise budget_exhausted(budget_scope())
         HOST_RATE_LIMITER.set_interval(_HOST, _MIN_INTERVAL_SECONDS)
         HOST_RATE_LIMITER.wait(_HOST)
+        remaining = remaining_search_seconds()
+        if remaining is not None:
+            usable = remaining - _BUDGET_MARGIN_SECONDS
+            if usable <= 0:
+                raise budget_exhausted(budget_scope())
+            timeout = min(timeout, usable)
         try:
             text = fetch_url_text(
                 url, timeout=timeout, max_bytes=_MAX_RESPONSE_BYTES,

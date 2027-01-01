@@ -139,3 +139,74 @@ def test_gdelt_non_news_query_gets_no_timespan(monkeypatch):
     GdeltBackend().search("history of the roman empire", SearchFilters.build(), 5, Context())
     query = parse_qs(urlsplit(seen["url"]).query)
     assert "timespan" not in query
+
+
+def test_gdelt_skips_without_waiting_or_fetching_when_budget_below_floor(monkeypatch):
+    """P1: below the ~6s floor GDELT must not wait on the pacer or fetch."""
+    import pytest
+    from iralens.errors import OperationTimeoutError
+
+    calls = {"wait": 0, "fetch": 0}
+
+    def fake_fetch(url, **kwargs):
+        calls["fetch"] += 1
+        return json.dumps({"articles": []})
+
+    monkeypatch.setattr(gdelt_mod, "fetch_url_text", fake_fetch)
+    monkeypatch.setattr(gdelt_mod.HOST_RATE_LIMITER, "set_interval", lambda *a: None)
+    monkeypatch.setattr(gdelt_mod.HOST_RATE_LIMITER, "wait",
+                        lambda *a: calls.__setitem__("wait", calls["wait"] + 1))
+    monkeypatch.setattr(gdelt_mod, "remaining_search_seconds", lambda: 3.0, raising=False)
+
+    with pytest.raises(OperationTimeoutError) as excinfo:
+        GdeltBackend().search("Assam flood news today", SearchFilters.build(), 5, Context())
+    assert excinfo.value.detail == "budget_exhausted"
+    assert calls == {"wait": 0, "fetch": 0}
+
+
+def test_gdelt_rechecks_budget_after_pacer_wait(monkeypatch):
+    """P1: budget consumed during the pacer wait must abort before fetching."""
+    import pytest
+    from iralens.errors import OperationTimeoutError
+
+    calls = {"fetch": 0}
+    remaining_values = iter([20.0, 0.2])
+
+    def fake_fetch(url, **kwargs):
+        calls["fetch"] += 1
+        return json.dumps({"articles": []})
+
+    monkeypatch.setattr(gdelt_mod, "fetch_url_text", fake_fetch)
+    monkeypatch.setattr(gdelt_mod.HOST_RATE_LIMITER, "set_interval", lambda *a: None)
+    monkeypatch.setattr(gdelt_mod.HOST_RATE_LIMITER, "wait", lambda *a: None)
+    monkeypatch.setattr(gdelt_mod, "remaining_search_seconds",
+                        lambda: next(remaining_values), raising=False)
+
+    with pytest.raises(OperationTimeoutError) as excinfo:
+        GdeltBackend().search("Assam flood news today", SearchFilters.build(), 5, Context())
+    assert excinfo.value.detail == "budget_exhausted"
+    assert calls["fetch"] == 0
+
+
+def test_gdelt_clamps_fetch_timeout_to_remaining_budget(monkeypatch):
+    """P1: with sufficient budget the fetch proceeds, timeout clamped to remainder-margin."""
+    import pytest
+
+    seen: dict = {}
+
+    def fake_fetch(url, **kwargs):
+        seen.update(kwargs)
+        return json.dumps({"articles": [{
+            "title": "Flood update", "url": "https://example.org/flood",
+            "domain": "example.org",
+        }]})
+
+    monkeypatch.setattr(gdelt_mod, "fetch_url_text", fake_fetch)
+    monkeypatch.setattr(gdelt_mod.HOST_RATE_LIMITER, "set_interval", lambda *a: None)
+    monkeypatch.setattr(gdelt_mod.HOST_RATE_LIMITER, "wait", lambda *a: None)
+    monkeypatch.setattr(gdelt_mod, "remaining_search_seconds", lambda: 7.0, raising=False)
+
+    hits = GdeltBackend().search("Assam flood news today", SearchFilters.build(), 5, Context())
+    assert len(hits) == 1
+    # remaining (7.0) - margin (0.5) = 6.5, below the usual 8s cap.
+    assert seen["timeout"] == pytest.approx(6.5)
