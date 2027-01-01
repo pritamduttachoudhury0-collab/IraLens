@@ -30,6 +30,7 @@ from xml.etree import ElementTree as ET
 
 from ...errors import SourceUnavailableError
 from ...fetch import fetch_url_text
+from ...provider_policy import bounded_fetch_timeout, lane_deadline
 from ...reliability import HOST_RATE_LIMITER
 from ...search.schema import SearchFilters, SearchHit
 from .base import POST, UNSUPPORTED, SearchBackend
@@ -242,10 +243,16 @@ class _NewsRssBackend(SearchBackend):
         except (TypeError, ValueError):
             configured = 10
         timeout = min(configured, 12)
+        deadline = lane_deadline(context)
+        # P4: check the lane/global budget before starting work (and again
+        # after the pacer wait); an exhausted budget is a typed outcome,
+        # never a fetch started without time to finish it.
+        timeout = bounded_fetch_timeout(timeout, deadline)
         params = self._params(query, filters, limit)
         url = self.endpoint + "?" + urllib.parse.urlencode(params)
         HOST_RATE_LIMITER.set_interval(self.host, 1.0)
         HOST_RATE_LIMITER.wait(self.host)
+        timeout = bounded_fetch_timeout(timeout, deadline)
         try:
             xml = fetch_url_text(
                 url, timeout=timeout, max_bytes=_MAX_RESPONSE_BYTES,

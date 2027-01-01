@@ -32,8 +32,9 @@ import urllib.parse
 from typing import Any, Dict, List, Optional, Tuple
 from xml.etree import ElementTree as ET
 
-from ...errors import IraLensError, SourceUnavailableError, VerificationRequiredError
+from ...errors import IraLensError, OperationTimeoutError, SourceUnavailableError, VerificationRequiredError
 from ...fetch import fetch_url_text
+from ...provider_policy import bounded_fetch_timeout, is_budget_error, lane_deadline
 from ...reliability import HOST_RATE_LIMITER
 from ...search.schema import SearchFilters, SearchHit
 from ..news import normalize_timestamp
@@ -248,6 +249,8 @@ class SitemapsBackend(SearchBackend):
         except (TypeError, ValueError):
             configured = 10
         timeout = min(configured, 10)
+        deadline = lane_deadline(context)
+        bounded_fetch_timeout(timeout, deadline)  # typed pre-check before any crawl
         domains = self._domains(filters)
         if not domains:
             raise SourceUnavailableError("no publisher domains available for archive discovery",
@@ -257,7 +260,16 @@ class SitemapsBackend(SearchBackend):
         walls: List[VerificationRequiredError] = []
         for domain in domains:
             try:
-                hits.extend(self._for_domain(domain, query, filters, limit, timeout))
+                hits.extend(self._for_domain(domain, query, filters, limit, timeout,
+                                             deadline=deadline))
+            except OperationTimeoutError as exc:
+                if is_budget_error(exc):
+                    # Lane deadline spent: keep any hits already gathered,
+                    # otherwise surface the typed budget outcome.
+                    if hits:
+                        break
+                    raise
+                failures.append(f"{domain}: {getattr(exc, 'detail', '') or exc}")
             except VerificationRequiredError as exc:
                 walls.append(exc)
                 failures.append(f"{domain}: human verification required")
@@ -286,7 +298,9 @@ class SitemapsBackend(SearchBackend):
                               detect_challenge=True)
 
     def _for_domain(self, domain: str, query: str, filters: SearchFilters,
-                    limit: int, timeout: int) -> List[SearchHit]:
+                    limit: int, timeout: int, *, deadline: Optional[float] = None) -> List[SearchHit]:
+        if deadline is not None:
+            timeout = bounded_fetch_timeout(timeout, deadline)
         robots_text = ""
         try:
             robots_text = self._fetch(f"https://{domain}/robots.txt", timeout)
@@ -306,6 +320,8 @@ class SitemapsBackend(SearchBackend):
             # lets a publisher whose sitemaps all 404 drain an arbitrarily long
             # index one request at a time — the bound would be decorative.
             attempts += 1
+            if deadline is not None:
+                timeout = bounded_fetch_timeout(timeout, deadline)
             try:
                 text = self._fetch(url, timeout)
             except VerificationRequiredError:
@@ -313,6 +329,8 @@ class SitemapsBackend(SearchBackend):
                 # generic outage. Keep it typed so the caller is told the truth.
                 raise
             except IraLensError as exc:
+                if is_budget_error(exc):
+                    raise
                 errors.append(f"{url}: {getattr(exc, 'detail', '') or type(exc).__name__}")
                 continue
             except Exception as exc:

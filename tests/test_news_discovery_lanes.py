@@ -879,3 +879,187 @@ def test_story_functions_do_not_read_the_wall_clock(monkeypatch):
     assert timeline.first_report == "2026-11-02"
     signals = detect_trends("Assam floods", results, today=TODAY)
     assert signals[0].source_count == 3
+
+
+# --------------------------------------------------------------------------- #
+# P4: bounded news lane — GDELT opt-in, fast lanes first, per-lane deadline
+# --------------------------------------------------------------------------- #
+
+class _FakeLane:
+    """Recording fake news lane for engine-routing tests."""
+
+    def __init__(self, name, rows=(), error=None):
+        self.name = name
+        self._rows = list(rows)
+        self._error = error
+        self.calls = 0
+
+    @property
+    def paginated(self):
+        return False
+
+    handled = {}
+
+    def availability(self):
+        return True, ""
+
+    def filter_modes(self, filters):
+        from iralens.search.engines.base import active_filters
+        return {k: "unsupported" for k in active_filters(filters)}
+
+    def build_query(self, query, filters):
+        return query
+
+    def search(self, query, filters, limit, context, *, offset=0):
+        self.calls += 1
+        if self._error is not None:
+            raise self._error
+        return [SearchHit(title=r[0], url=r[1], snippet=r[2], engine=self.name,
+                          position=i + 1, query=query,
+                          published_at=r[3] if len(r) > 3 else None)
+                for i, r in enumerate(self._rows)]
+
+
+def _news_engine(tmp_path, lanes, **settings_kw):
+    from iralens.cache import ResponseCache
+    from iralens.reliability import ConcurrencyGate
+    from iralens.search import SearchEngine
+    from iralens.settings import Settings
+
+    values = dict(search_engines=("bing",), search_min_engines=2,
+                  news_verify_dates=False, retry_base_delay_seconds=0.0,
+                  retry_max_delay_seconds=0.0)
+    values.update(settings_kw)
+    settings = Settings(**values)
+    return SearchEngine(settings, backends={lane.name: lane for lane in lanes},
+                        cache=ResponseCache(tmp_path / "c"),
+                        gate=ConcurrencyGate(2, 1.0))
+
+
+_GOOD_NEWS = [("Assam floods latest news: thousands displaced",
+               "https://publisher.test/floods-%d", "Latest Assam floods news update.", _days_ago(1))]
+
+
+def _good_rows(engine_name, n=2):
+    rows = []
+    for i in range(n):
+        title, url_t, snippet, published = _GOOD_NEWS[0]
+        rows.append((title, url_t % i, snippet, published))
+    return rows
+
+
+def test_fast_lanes_satisfying_minimum_skip_slow_lanes_and_gdelt(tmp_path):
+    """P4: bing-news+google-news satisfy search_min_engines -> publisher-feeds
+    and gdelt are never invoked; gdelt is off by default regardless."""
+    from iralens.search.schema import SearchOptions
+
+    bing_news = _FakeLane("bing-news", _good_rows("bing-news"))
+    google_news = _FakeLane("google-news", _good_rows("google-news"))
+    publisher = _FakeLane("publisher-feeds", _good_rows("publisher-feeds"))
+    gdelt = _FakeLane("gdelt", _good_rows("gdelt"))
+    general = _FakeLane("bing", _good_rows("bing"))
+    eng = _news_engine(tmp_path, [bing_news, google_news, publisher, gdelt, general])
+    resp = eng.search("Assam floods latest news",
+                      options=SearchOptions(reformulate=False, cache="bypass"),
+                      context=Context())
+    assert resp.results
+    assert bing_news.calls == 1 and google_news.calls == 1
+    assert publisher.calls == 0, "slow lane must be skipped once fast lanes satisfy the minimum"
+    assert gdelt.calls == 0, "GDELT is opt-in (news_gdelt_enabled=False) and must not be invoked"
+
+
+def test_gdelt_news_lane_runs_only_when_explicitly_enabled(tmp_path):
+    """P4: with news_gdelt_enabled=True and fast lanes failing, gdelt runs."""
+    from iralens.search.schema import SearchOptions
+
+    bing_news = _FakeLane("bing-news", error=SourceUnavailableError("down", detail="down"))
+    google_news = _FakeLane("google-news", [])
+    publisher = _FakeLane("publisher-feeds", [], error=SourceUnavailableError("down", detail="down"))
+    gdelt = _FakeLane("gdelt", _good_rows("gdelt"))
+    general = _FakeLane("bing", _good_rows("bing"))
+    eng = _news_engine(tmp_path, [bing_news, google_news, publisher, gdelt, general],
+                       news_gdelt_enabled=True, search_min_engines=1)
+    resp = eng.search("Assam floods latest news",
+                      options=SearchOptions(reformulate=False, cache="bypass"),
+                      context=Context())
+    assert gdelt.calls >= 1
+    assert resp.results
+
+
+def test_news_lane_timeout_caps_rss_fetch_timeout(monkeypatch):
+    """P4: each news sub-lane's fetch is capped by news_lane_timeout_seconds."""
+    import iralens.search.engines.news_rss as mod
+    from iralens.search.engines.news_rss import BingNewsBackend
+
+    seen = {}
+
+    def fake_fetch(url, **kwargs):
+        seen.update(kwargs)
+        return FEED_XML
+
+    monkeypatch.setattr(mod, "fetch_url_text", fake_fetch)
+    monkeypatch.setattr(mod.HOST_RATE_LIMITER, "wait", lambda host: None)
+    monkeypatch.setattr(mod.HOST_RATE_LIMITER, "set_interval", lambda *a: None)
+
+    class Ctx:
+        config = {"search_timeout_seconds": 45, "news_lane_timeout_seconds": 2.0}
+
+    BingNewsBackend().search("Assam floods", SearchFilters.build(), 5, Ctx())
+    assert seen["timeout"] <= 2.0
+
+
+def test_news_lane_expired_budget_is_typed_and_never_fetches(monkeypatch):
+    """P4: an exhausted budget aborts the lane before any fetch, typed."""
+    import pytest
+    import iralens.provider_policy as policy
+    import iralens.search.engines.news_rss as mod
+    from iralens.errors import OperationTimeoutError
+    from iralens.search.engines.news_rss import BingNewsBackend
+
+    calls = {"fetch": 0}
+
+    def fake_fetch(url, **kwargs):
+        calls["fetch"] += 1
+        return FEED_XML
+
+    monkeypatch.setattr(mod, "fetch_url_text", fake_fetch)
+    monkeypatch.setattr(mod.HOST_RATE_LIMITER, "wait", lambda host: None)
+    monkeypatch.setattr(mod.HOST_RATE_LIMITER, "set_interval", lambda *a: None)
+    monkeypatch.setattr(policy, "remaining_search_seconds", lambda: 0.0)
+
+    class Ctx:
+        config = {"search_timeout_seconds": 45, "news_lane_timeout_seconds": 6.0}
+
+    with pytest.raises(OperationTimeoutError) as excinfo:
+        BingNewsBackend().search("Assam floods", SearchFilters.build(), 5, Ctx())
+    assert excinfo.value.detail == "budget_exhausted"
+    assert calls["fetch"] == 0
+
+
+def test_publisher_feed_fetch_timeout_is_lane_bounded(monkeypatch):
+    import iralens.search.engines.publisher_feeds as mod
+
+    seen_timeouts = []
+
+    def fake_fetch(url, **kwargs):
+        seen_timeouts.append(kwargs.get("timeout"))
+        return FEED_XML
+
+    monkeypatch.setattr(mod, "fetch_url_text", fake_fetch)
+    monkeypatch.setattr(mod.HOST_RATE_LIMITER, "wait", lambda host: None)
+    monkeypatch.setattr(mod.HOST_RATE_LIMITER, "set_interval", lambda *a: None)
+
+    class Ctx:
+        config = {"search_timeout_seconds": 45, "news_lane_timeout_seconds": 3.0}
+
+    PublisherFeedsBackend().search("Assam floods", SearchFilters.build(), 5, Ctx())
+    assert seen_timeouts and all(t <= 3.0 for t in seen_timeouts)
+
+
+def test_settings_news_lane_defaults():
+    from iralens.settings import Settings
+
+    s = Settings()
+    assert s.news_lane_timeout_seconds == 6.0
+    assert s.news_gdelt_enabled is False
+    assert s.news_freshness_half_life_days == 7.0  # unchanged per spec

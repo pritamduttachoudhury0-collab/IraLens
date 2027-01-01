@@ -427,6 +427,10 @@ class SearchEngine:
                     continue
                 if name in ("bing-news", "google-news") and not self.settings.news_engines_enabled:
                     continue
+                # GDELT is opt-in for news queries: measured as always
+                # skipped/budget-exhausted while consuming the most time.
+                if name == "gdelt" and not self.settings.news_gdelt_enabled:
+                    continue
                 try:
                     available, reason = backend.availability()
                 except Exception:  # pragma: no cover - defensive

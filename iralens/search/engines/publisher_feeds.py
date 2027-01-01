@@ -23,8 +23,10 @@ import urllib.parse
 from concurrent.futures import ThreadPoolExecutor
 from typing import Any, List, Optional
 
-from ...errors import IraLensError, SourceUnavailableError
+from ...errors import IraLensError, OperationTimeoutError, SourceUnavailableError
 from ...fetch import fetch_url_text
+from ...provider_policy import (bounded_fetch_timeout, is_budget_error,
+                                lane_deadline)
 from ...reliability import HOST_RATE_LIMITER
 from ...search.schema import SearchFilters, SearchHit
 from ..querytext import term_set
@@ -87,6 +89,10 @@ class PublisherFeedsBackend(SearchBackend):
         except (TypeError, ValueError):
             configured = 10
         timeout = min(configured, 10)
+        deadline = lane_deadline(context)
+        # Typed pre-check: an already-exhausted budget aborts before any
+        # feed fetch starts (bounded_fetch_timeout raises budget_exhausted).
+        bounded_fetch_timeout(timeout, deadline)
         feeds = select_feeds(query, region=filters.region, language=filters.language,
                              limit=MAX_FEEDS_PER_QUERY, domains=filters.include_domains)
         if not feeds:
@@ -98,7 +104,8 @@ class PublisherFeedsBackend(SearchBackend):
         workers = min(len(feeds), MAX_FEEDS_PER_QUERY)
         with ThreadPoolExecutor(max_workers=workers) as pool:
             results = list(pool.map(
-                lambda feed: self._read_feed(feed, query, filters, limit, timeout), feeds))
+                lambda feed: self._read_feed(feed, query, filters, limit, timeout,
+                                             deadline=deadline), feeds))
 
         hits: List[SearchHit] = []
         failures: List[str] = []
@@ -109,6 +116,9 @@ class PublisherFeedsBackend(SearchBackend):
                 failures.append(f"{feed.domain}: {type(outcome).__name__}")
                 continue
             hits.extend(outcome)
+        budget_errors = [o for o in results if isinstance(o, Exception) and is_budget_error(o)]
+        if not hits and budget_errors and len(budget_errors) == len(feeds):
+            raise budget_errors[0]
         if not hits and len(failures) == len(feeds):
             raise SourceUnavailableError("curated publisher feeds could not be read",
                                          detail="; ".join(failures)[:300])
@@ -120,11 +130,15 @@ class PublisherFeedsBackend(SearchBackend):
         return hits[:max(1, limit)]
 
     def _read_feed(self, feed: PublisherFeed, query: str, filters: SearchFilters,
-                   limit: int, timeout: int):
+                   limit: int, timeout: int, *, deadline: Optional[float] = None):
         try:
+            if deadline is not None:
+                timeout = bounded_fetch_timeout(timeout, deadline)
             host = urllib.parse.urlsplit(feed.url).hostname or feed.domain
             HOST_RATE_LIMITER.set_interval(host, 1.0)
             HOST_RATE_LIMITER.wait(host)
+            if deadline is not None:
+                timeout = bounded_fetch_timeout(timeout, deadline)
             xml = fetch_url_text(
                 feed.url, timeout=timeout, max_bytes=_MAX_BYTES,
                 headers={"Accept": "application/rss+xml, application/xml, text/xml, */*",

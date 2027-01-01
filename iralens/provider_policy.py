@@ -119,6 +119,48 @@ def provider_timeout(name: str, context: Any = None) -> float:
     return min(global_seconds, provider_seconds)
 
 
+def lane_timeout_seconds(context: Any = None, key: str = "news_lane_timeout_seconds",
+                         default: float = 6.0) -> float:
+    """A per-lane seconds budget from settings/config, defaulting safely."""
+    raw = config_value(getattr(context, "config", None), key, default)
+    try:
+        seconds = float(raw)
+    except (TypeError, ValueError, OverflowError):
+        return default
+    if not math.isfinite(seconds) or seconds <= 0:
+        return default
+    return seconds
+
+
+def lane_deadline(context: Any = None, key: str = "news_lane_timeout_seconds",
+                  default: float = 6.0) -> float:
+    """Monotonic deadline for one lane's work, from its configured budget."""
+    return time.monotonic() + lane_timeout_seconds(context, key=key, default=default)
+
+
+def is_budget_error(exc: BaseException) -> bool:
+    return getattr(exc, "detail", "") in (KIND_BUDGET_EXHAUSTED, DETAIL_PROVIDER_BUDGET)
+
+
+def bounded_fetch_timeout(cap: float, deadline: float, *, margin: float = 0.25) -> float:
+    """Clamp a fetch timeout to a lane deadline and the remaining search budget.
+
+    Raises the typed budget_exhausted error when either budget is already
+    spent, so a lane aborts before starting work it cannot finish instead of
+    compounding waits (the P1 pattern, generalized to every news sub-lane).
+    """
+    remaining = remaining_search_seconds()
+    if remaining is not None and remaining <= margin:
+        raise budget_exhausted(budget_scope())
+    lane_left = deadline - time.monotonic()
+    if lane_left <= margin:
+        raise budget_exhausted(budget_scope(), "news lane deadline exhausted")
+    bound = min(float(cap), lane_left)
+    if remaining is not None:
+        bound = min(bound, remaining - margin)
+    return bound
+
+
 def config_value(config: Any, key: str, default: Any) -> Any:
     """A Config or a simple test context dictionary both implement get()."""
     if config is None:

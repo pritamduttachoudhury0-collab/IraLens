@@ -119,6 +119,15 @@ class Settings:
     #: Read the top publisher pages to corroborate the feed's publication date
     #: against the page's own metadata before presenting a result as fresh.
     news_verify_dates: bool = True
+    #: Per-lane deadline (seconds) for news sub-lanes: a lane checks the
+    #: remaining budget before starting work and caps every fetch by what is
+    #: left of this, so one slow feed/sitemap cannot dominate news latency.
+    news_lane_timeout_seconds: float = 6.0
+    #: GDELT on the default news path. It contributed nothing in live
+    #: measurements (always skipped/budget-exhausted) while consuming the
+    #: most time, so it is opt-in; the engine remains implemented and an
+    #: explicitly requested gdelt still runs.
+    news_gdelt_enabled: bool = False
     #: How many top news candidates to read for date/topic verification.
     news_verify_top_n: int = 4
     #: News ranking weight profile. For a news question, recency is part of
@@ -219,6 +228,13 @@ class Settings:
         if not math.isfinite(search_timeout) or search_timeout <= 0:
             raise ValueError("search_timeout_seconds must be finite and positive")
         object.__setattr__(self, "search_timeout_seconds", search_timeout)
+        try:
+            lane_timeout = float(self.news_lane_timeout_seconds)
+        except (TypeError, ValueError, OverflowError):
+            raise ValueError("news_lane_timeout_seconds must be finite and positive") from None
+        if not math.isfinite(lane_timeout) or lane_timeout <= 0:
+            raise ValueError("news_lane_timeout_seconds must be finite and positive")
+        object.__setattr__(self, "news_lane_timeout_seconds", lane_timeout)
         for name, defaults, integer in (
             ("search_provider_timeouts", DEFAULT_PROVIDER_TIMEOUTS, False),
             ("search_provider_min_intervals", DEFAULT_PROVIDER_INTERVALS, False),

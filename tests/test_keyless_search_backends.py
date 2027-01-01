@@ -73,8 +73,11 @@ def test_archive_questions_route_to_sitemaps_not_rolling_news_indexes():
 
 
 def test_current_year_is_not_treated_as_an_archive_question():
-    # "in 2026" is this year: it is a news question, not an archive dig.
-    routed = specialist_search_engines("in 2026 election news")
+    # "in <this year>" is a news question, not an archive dig. (Hard-coding
+    # 2026 made this fail every January; the intent is year-relative.)
+    from datetime import date
+
+    routed = specialist_search_engines(f"in {date.today().year} election news")
     assert "sitemaps" not in routed
     assert "bing-news" in routed
 
