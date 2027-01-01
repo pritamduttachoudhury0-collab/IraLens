@@ -81,6 +81,76 @@ def _integer_input(value: Any, name: str) -> int:
     raise ValueError(f"{name} must be an integer")
 
 
+#: Verticals a caller may ask for. Only "news" is (partially) implemented —
+#: via the news lane. Everything else is reported, never silently dropped
+#: and never fabricated (P7).
+_VERTICAL_KEYS = ("news", "images", "maps", "places", "shopping")
+_NEWS_LANE_ENGINES = ("bing-news", "google-news", "publisher-feeds")
+_TRUTHY_STRINGS = {"1", "true", "yes", "on"}
+_FALSY_STRINGS = {"", "0", "false", "no", "off"}
+
+
+def _requested_verticals(body: Dict[str, Any]) -> List[str]:
+    """Verticals explicitly requested in a search body, in canonical order.
+
+    Accepts boolean keys ({"images": true}), a "vertical"/"type" string
+    (Serper-style; "search"/"web" mean ordinary web search, not a vertical)
+    and a "verticals" list. Malformed values are rejected, not ignored.
+    """
+    requested: List[str] = []
+
+    def add(name: Any) -> None:
+        if not isinstance(name, str):
+            raise ValueError("vertical names must be strings")
+        normalized = name.strip().lower()
+        if normalized and normalized not in ("search", "web", "organic") \
+                and normalized not in requested:
+            requested.append(normalized)
+
+    for key in _VERTICAL_KEYS:
+        if key not in body:
+            continue
+        value = body[key]
+        if value is True:
+            add(key)
+        elif value is False or value is None:
+            continue
+        elif isinstance(value, str):
+            lowered = value.strip().lower()
+            if lowered in _TRUTHY_STRINGS:
+                add(key)
+            elif lowered in _FALSY_STRINGS:
+                continue
+            else:
+                raise ValueError(f"vertical '{key}' must be a boolean")
+        else:
+            raise ValueError(f"vertical '{key}' must be a boolean")
+    for key in ("vertical", "type"):
+        if key not in body or body[key] is None:
+            continue
+        value = body[key]
+        if isinstance(value, str):
+            add(value)
+        elif isinstance(value, (list, tuple)):
+            for item in value:
+                add(item)
+        else:
+            raise ValueError(f"'{key}' must be a string or list of strings")
+    if "verticals" in body and body["verticals"] is not None:
+        value = body["verticals"]
+        if isinstance(value, str):
+            add(value)
+        elif isinstance(value, (list, tuple)):
+            for item in value:
+                add(item)
+        else:
+            raise ValueError("'verticals' must be a string or list of strings")
+    # Canonical order for the boolean keys first, then any extras in order.
+    ordered = [name for name in _VERTICAL_KEYS if name in requested]
+    ordered.extend(name for name in requested if name not in ordered)
+    return ordered
+
+
 class APIMetrics:
     """Low-cardinality, query-free operational counters."""
 
@@ -193,6 +263,8 @@ class APIService:
                 raise ValueError(f"filter '{name}' must be a list of strings")
         if "reformulate" in options and not isinstance(options["reformulate"], bool):
             raise ValueError("option 'reformulate' must be a boolean")
+        requested_verticals = _requested_verticals(body)
+        unsupported_verticals = [v for v in requested_verticals if v != "news"]
         engines = body.get("engines", body.get("engine", options.get("engines", ())))
         if isinstance(engines, str):
             engines = [engines]
@@ -204,6 +276,17 @@ class APIService:
         call_options = dict(options)
         call_options["max_results"] = limit
         call_options["engines"] = tuple(engines)
+        if "news" in requested_verticals and not engines:
+            # Route the news vertical to the news lane ahead of the
+            # configured general chain (explicit engines would disable
+            # specialist routing, so the lanes are named here directly).
+            from .settings import Settings as _Settings
+
+            defaults = _Settings.from_config(
+                getattr(self.lens, "config", None)).search_engines
+            call_options["engines"] = (
+                _NEWS_LANE_ENGINES
+                + tuple(name for name in defaults if name not in _NEWS_LANE_ENGINES))
         timeout = body.get("timeout_seconds", options.get("timeout_seconds"))
         if timeout is not None:
             call_options["timeout_seconds"] = _timeout_input(timeout)
@@ -220,7 +303,24 @@ class APIService:
             status = 200
             outcome = "empty"
         self.metrics.search(duration, outcome)
-        return status, response.to_dict(), duration
+        payload = response.to_dict()
+        if unsupported_verticals:
+            payload["unsupported"] = unsupported_verticals
+        if requested_verticals:
+            verticals: Dict[str, Any] = {"requested": list(requested_verticals)}
+            if "news" in requested_verticals:
+                delivered = []
+                for outcome_row in getattr(response, "outcomes", []) or []:
+                    engine_name = getattr(outcome_row, "engine", "")
+                    if engine_name in _NEWS_LANE_ENGINES and engine_name not in delivered:
+                        delivered.append(engine_name)
+                verticals["news"] = {
+                    "requested": True,
+                    "delivered": bool(delivered),
+                    "lanes": delivered,
+                }
+            payload["verticals"] = verticals
+        return status, payload, duration
 
     def search_compat(self, body: Dict[str, Any]) -> Tuple[int, Dict[str, Any]]:
         """Serper-like basic web response; full diagnostics stay under `iralens`."""
@@ -242,7 +342,7 @@ class APIService:
                 "position": index,
                 **({"date": result["published_at"]} if result.get("published_at") else {}),
             })
-        return status, {
+        compat: Dict[str, Any] = {
             "searchParameters": {"q": query, "num": count, "type": "search"},
             "organic": organic,
             "iralens": {
@@ -253,6 +353,13 @@ class APIService:
                 "budget": response.get("budget", {}),
             },
         }
+        if response.get("unsupported"):
+            compat["unsupported"] = response["unsupported"]
+            compat["iralens"]["unsupported"] = response["unsupported"]
+        if response.get("verticals"):
+            compat["verticals"] = response["verticals"]
+            compat["iralens"]["verticals"] = response["verticals"]
+        return status, compat
 
     def search_health(self) -> Dict[str, Any]:
         """Report durable engine circuits without issuing an upstream request."""
@@ -536,6 +643,13 @@ class IraLensRequestHandler(BaseHTTPRequestHandler):
         for key in ("language", "region", "file_type", "date_from", "date_to"):
             if key in params:
                 filters[key] = params[key][0]
+        for key in _VERTICAL_KEYS:
+            if key in params:
+                body[key] = params[key][0]
+        if "vertical" in params:
+            body["vertical"] = params["vertical"][0]
+        if "type" in params:
+            body["type"] = params["type"][0]
         if "include_domain" in params:
             filters["include_domains"] = params["include_domain"]
         if "exclude_domain" in params:

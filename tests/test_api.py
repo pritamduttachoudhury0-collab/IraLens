@@ -232,3 +232,79 @@ def test_public_bind_requires_service_key(monkeypatch):
         service=APIService(FakeLens()),
     )
     server.server_close()
+
+
+# --- P7: unsupported verticals are explicit, never silently ignored ---------
+
+def test_images_vertical_is_reported_unsupported_not_performed(api_server):
+    server, _lens = api_server
+    status, payload = _request(
+        server, "POST", "/search",
+        body={"q": "Assam tea", "num": 5, "images": True},
+        headers={"X-API-KEY": "test-api-token"},
+    )
+    assert status == 200
+    assert payload["unsupported"] == ["images"]
+    # The web results are still delivered, but nothing claims an image search.
+    assert payload["organic"]
+    assert payload["searchParameters"]["type"] == "search"
+    assert not payload.get("images")
+
+
+def test_all_unsupported_verticals_named_in_native_response(api_server):
+    server, _lens = api_server
+    status, payload = _request(
+        server, "POST", "/v1/search",
+        body={"query": "Assam tea", "images": True, "maps": True,
+              "places": True, "shopping": True},
+        headers={"X-API-KEY": "test-api-token"},
+    )
+    assert status == 200
+    assert payload["unsupported"] == ["images", "maps", "places", "shopping"]
+
+
+def test_type_vertical_alias_is_also_explicit(api_server):
+    server, _lens = api_server
+    status, payload = _request(
+        server, "POST", "/search",
+        body={"q": "Assam tea", "type": "images"},
+        headers={"X-API-KEY": "test-api-token"},
+    )
+    assert status == 200
+    assert payload["unsupported"] == ["images"]
+
+
+def test_news_vertical_routes_to_news_lane_and_reports_delivery(api_server):
+    server, lens = api_server
+    status, payload = _request(
+        server, "POST", "/v1/search",
+        body={"query": "Assam tea", "news": True},
+        headers={"X-API-KEY": "test-api-token"},
+    )
+    assert status == 200
+    assert not payload.get("unsupported")
+    engines = lens.queries[-1][2]["engines"]
+    assert engines[:3] == ("bing-news", "google-news", "publisher-feeds")
+    assert payload["verticals"]["requested"] == ["news"]
+    assert payload["verticals"]["news"]["requested"] is True
+
+
+def test_vertical_false_means_not_requested(api_server):
+    server, _lens = api_server
+    status, payload = _request(
+        server, "POST", "/v1/search",
+        body={"query": "solar", "images": False},
+        headers={"X-API-KEY": "test-api-token"},
+    )
+    assert status == 200
+    assert "unsupported" not in payload
+
+
+def test_invalid_vertical_value_is_rejected_not_ignored(api_server):
+    server, _lens = api_server
+    status, error = _request(
+        server, "POST", "/v1/search",
+        body={"query": "solar", "images": 123},
+        headers={"X-API-KEY": "test-api-token"},
+    )
+    assert status == 400 and error["error"] == "invalid_input"
