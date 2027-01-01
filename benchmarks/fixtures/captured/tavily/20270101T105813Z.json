@@ -1,0 +1,10 @@
+{
+  "lane": "tavily",
+  "query": "solar cell efficiency",
+  "ok": false,
+  "request": {},
+  "response": "",
+  "reason": "source_unavailable",
+  "detail": "not_configured",
+  "captured_at": "2027-01-01T10:58:13.967647+00:00"
+}
