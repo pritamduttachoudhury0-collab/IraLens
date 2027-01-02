@@ -1,0 +1,15 @@
+{
+  "lane": "brave-web",
+  "query": "solar cell efficiency",
+  "ok": false,
+  "request": {
+    "url": "https://search.brave.com/search?q=solar+cell+efficiency&source=web",
+    "headers": {},
+    "body": "",
+    "timeout": 10.0
+  },
+  "response": "",
+  "reason": "rate_limited",
+  "detail": "http_429",
+  "captured_at": "2027-01-02T10:16:03.560694+00:00"
+}
